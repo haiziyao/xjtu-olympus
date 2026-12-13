@@ -48,8 +48,9 @@
 
 ```text
 xjtu-olympus/
-├── Cargo.toml        # Cargo Workspace 根配置
+├── Cargo.toml        # Cargo Workspace 根配置与共享依赖
 ├── README.md         # 总览文档（本文件）
+├── proto/            # 三端共享协议结构体（只依赖 serde）
 ├── atlas/            # 云端注册中心与调度端
 ├── hermes/           # 校内节点守护进程（上报 + 类 frpc 转发）
 └── charon/           # 客户端消费与智能路由模块（未来支持 TUN）
