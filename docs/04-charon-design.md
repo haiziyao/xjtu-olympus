@@ -4,8 +4,8 @@
 
 `charon` 同时提供 **库接口（`lib.rs`）** 与 **独立 CLI Demo（`main.rs`）**：
 
-- **v0.1（独立验证）**：向 `atlas` 查询目标服务路由，执行「短超时校内直连 → 失败自动降级 WebVPN」核心状态机。
-- **v0.3（生态集成）**：通过极简 `WebVpnAdapter` trait 与 `XJTU-Login-Core` 集成，直接复用其统一身份认证与 WebVPN 会话，不产生循环或重量级反向依赖。
+- **v0.1（独立验证）**：向 `atlas` 查询目标服务路由（支持 `group`，默认 `"test"`），执行「短超时校内直连 → 失败自动降级 WebVPN」核心状态机；先使用轻量占位/可配置 `WebVpnAdapter` 验证链路，不依赖尚未重构完成的 `XJTU-Login-Core`。
+- **v0.3（生态集成）**：待 `XJTU-Login-Core` 重构并跑通后，通过 `WebVpnAdapter` trait 正式集成，复用其统一身份认证与 WebVPN 会话。
 - **v1.x（远期畅想）**：在 `tun/` 模块扩展本地分流代理或虚拟网卡模式，登录后系统级仅接管 `*.xjtu-launcher.cn` 流量。
 
 ---
@@ -126,6 +126,8 @@ pub struct RouterCache {
 pub struct CharonConfig {
     /// 云端 atlas 地址，如 "https://atlas.xjtu-launcher.cn"
     pub atlas_url: String,
+    /// 默认查询分组，默认 "test"
+    pub group: String,
     /// 校内直连短超时，默认 800ms
     pub direct_timeout: Duration,
     /// 路由结果缓存时长，默认 30s
@@ -146,15 +148,14 @@ pub struct CharonRouter<A: WebVpnAdapter> {
 核心方法：
 - `pub fn new(config: CharonConfig, adapter: A) -> Result<Self, CharonError>`
 - `pub async fn fetch_route(&self, service_name: &str) -> Result<RouteResponse, CharonError>`
-  - 先查缓存，未命中则向 `{atlas_url}{PATH_ROUTE}?service={service_name}` 拉取并写入缓存。
+  - 先查缓存，未命中则向 `{atlas_url}{PATH_ROUTE}?group={group}&service={service_name}` 拉取并写入缓存。
 - `pub async fn request(&self, service_name: &str, req: CharonRequest) -> Result<CharonResponse, CharonError>`
   - **状态机流程**：
     1. `fetch_route(service_name)` 拿到 `RouteResponse`；若 `instances` 为空，返回 `NoHealthyInstance`。
-    2. 选取目标实例（v0.1 取首个或简单轮询），拼出 `target_url = format!("{}{}", instance.base_url(), req.path)`。
-    3. 判断是否尝试直连：`route.request_advice == RequestAdvice::Direct && !cache.is_direct_in_cooldown()`：
-       - **是**：用 `direct_client`（800ms 短超时）发直连请求；成功则返回 `via: RouteChannel::Direct`；失败则 `cache.mark_direct_failed()`，无缝落入步骤 4。
-       - **否**：直接进入步骤 4（0 等待）。
-    4. 调用 `self.adapter.send_via_webvpn(&target_url, &req)`，返回 `via: RouteChannel::Proxy`。
+    2. 判断是否尝试直连：`route.request_advice == RequestAdvice::Direct && !cache.is_direct_in_cooldown()`：
+       - **是**：按 `instances` 列表顺序依次用 `direct_client`（800ms 短超时）尝试直连；任意实例成功则立刻返回 `via: RouteChannel::Direct`；**仅当所有候选实例直连均失败时**，才调用 `cache.mark_direct_failed()` 进入 60 秒冷却并无缝落入步骤 3。
+       - **否**：直接进入步骤 3（0 等待）。
+    3. 取首个实例拼出 `target_url`，调用 `self.adapter.send_via_webvpn(&target_url, &req)`，返回 `via: RouteChannel::Proxy`。
 - `pub async fn invalidate_cache(&self)`
 
 ---

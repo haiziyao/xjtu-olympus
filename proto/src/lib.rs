@@ -3,8 +3,16 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 pub const PATH_HEARTBEAT: &str = "/api/v1/heartbeat";
+pub const PATH_DEREGISTER: &str = "/api/v1/deregister";
 pub const PATH_ROUTE: &str = "/api/v1/route";
 pub const PATH_NODES: &str = "/api/v1/nodes";
+
+/// 默认分组名（未显式指定 group 时自动归入 "test" 组）
+pub const DEFAULT_GROUP: &str = "test";
+
+pub fn default_group() -> String {
+    DEFAULT_GROUP.to_string()
+}
 
 /// 请求协议
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +59,8 @@ pub struct LocalService {
 /// 节点心跳请求（hermes -> atlas）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeartbeatRequest {
+    #[serde(default = "default_group")]
+    pub group: String,
     pub node_id: String,
     pub campus_ip: String,
     pub services: Vec<LocalService>,
@@ -63,6 +73,20 @@ pub struct HeartbeatResponse {
     pub ok: bool,
     /// 租期（秒），超过该时间未续租将被摘除
     pub ttl: u64,
+}
+
+/// 节点主动注销请求（hermes 正常退出时 -> atlas）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeregisterRequest {
+    #[serde(default = "default_group")]
+    pub group: String,
+    pub node_id: String,
+}
+
+/// 节点主动注销响应（atlas -> hermes）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeregisterResponse {
+    pub ok: bool,
 }
 
 /// 某个服务的单个可用实例
@@ -84,6 +108,8 @@ impl ServiceInstance {
 /// 路由查询响应（atlas -> charon）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteResponse {
+    #[serde(default = "default_group")]
+    pub group: String,
     pub service_name: String,
     pub client_ip: String,
     pub request_advice: RequestAdvice,
@@ -93,6 +119,8 @@ pub struct RouteResponse {
 /// 单个在线节点摘要（运维观测）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeSummary {
+    #[serde(default = "default_group")]
+    pub group: String,
     pub node_id: String,
     pub campus_ip: String,
     pub services: Vec<LocalService>,
@@ -110,8 +138,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn heartbeat_round_trip() {
+    fn heartbeat_round_trip_and_default_group() {
         let req = HeartbeatRequest {
+            group: "prod".into(),
             node_id: "orangepi-1".into(),
             campus_ip: "10.69.254.9".into(),
             services: vec![LocalService {
@@ -125,13 +154,39 @@ mod tests {
 
         let json = serde_json::to_string(&req).expect("serialize heartbeat");
         assert!(json.contains("\"protocol\":\"http\""));
+        assert!(json.contains("\"group\":\"prod\""));
 
         let decoded: HeartbeatRequest = serde_json::from_str(&json).expect("deserialize heartbeat");
         assert_eq!(decoded, req);
 
+        // 省略 group 字段时应自动回落为 DEFAULT_GROUP ("test")
+        let minimal_json = r#"{
+            "node_id": "orangepi-1",
+            "campus_ip": "10.69.254.9",
+            "services": [],
+            "timestamp": 1797192000
+        }"#;
+        let with_default: HeartbeatRequest =
+            serde_json::from_str(minimal_json).expect("deserialize without group");
+        assert_eq!(with_default.group, DEFAULT_GROUP);
+
         let resp = HeartbeatResponse { ok: true, ttl: 45 };
         let resp_json = serde_json::to_string(&resp).expect("serialize response");
         assert!(resp_json.contains("\"ttl\":45"));
+    }
+
+    #[test]
+    fn deregister_round_trip_and_default_group() {
+        let raw = r#"{"node_id":"orangepi-1"}"#;
+        let req: DeregisterRequest = serde_json::from_str(raw).expect("deserialize deregister");
+        assert_eq!(req.group, DEFAULT_GROUP);
+        assert_eq!(req.node_id, "orangepi-1");
+
+        let resp = DeregisterResponse { ok: true };
+        let json = serde_json::to_string(&resp).expect("serialize deregister response");
+        let decoded: DeregisterResponse =
+            serde_json::from_str(&json).expect("deserialize deregister response");
+        assert_eq!(decoded, resp);
     }
 
     #[test]
@@ -145,6 +200,7 @@ mod tests {
         assert_eq!(instance.base_url(), "http://10.69.254.9:8080");
 
         let route = RouteResponse {
+            group: default_group(),
             service_name: "community-api".into(),
             client_ip: "202.117.12.34".into(),
             request_advice: RequestAdvice::Proxy,
@@ -152,6 +208,7 @@ mod tests {
         };
 
         let json = serde_json::to_string(&route).expect("serialize route");
+        assert!(json.contains("\"group\":\"test\""));
         assert!(json.contains("\"request_advice\":\"proxy\""));
         assert!(json.contains("\"protocol\":\"http\""));
 
@@ -163,6 +220,7 @@ mod tests {
     fn nodes_response_round_trip() {
         let resp = NodesResponse {
             nodes: vec![NodeSummary {
+                group: "prod".into(),
                 node_id: "orangepi-1".into(),
                 campus_ip: "10.69.254.9".into(),
                 services: vec![LocalService {

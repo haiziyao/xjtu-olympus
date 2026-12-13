@@ -5,24 +5,28 @@
 
 ## v0.1 协议约定
 
-### 路径常量
+### 路径与默认常量
 - `PATH_HEARTBEAT = "/api/v1/heartbeat"`
+- `PATH_DEREGISTER = "/api/v1/deregister"`
 - `PATH_ROUTE = "/api/v1/route"`
 - `PATH_NODES = "/api/v1/nodes"`
+- `DEFAULT_GROUP = "test"`（所有含 `group` 字段的请求/响应未传时默认回落为 `"test"`）
 
 ### 公共枚举（`#[serde(rename_all = "snake_case")]`）
 - `Protocol`：`Http` | `Https`
 - `RequestAdvice`：`Direct`（建议先校内直连） | `Proxy`（建议直接走代理 / WebVPN）
 
-### 1. 心跳注册（`hermes` → `atlas`）
+### 1. 心跳注册与主动注销（`hermes` → `atlas`）
 - `LocalService`：`service_name: String`、`protocol: Protocol`、`port: u16`、`healthy: bool`
-- `HeartbeatRequest`：`node_id: String`、`campus_ip: String`、`services: Vec<LocalService>`、`timestamp: u64`
+- `HeartbeatRequest`：`group: String`（默认 `"test"`）、`node_id: String`、`campus_ip: String`、`services: Vec<LocalService>`、`timestamp: u64`
 - `HeartbeatResponse`：`ok: bool`、`ttl: u64`（单位：秒）
+- `DeregisterRequest`：`group: String`（默认 `"test"`）、`node_id: String`
+- `DeregisterResponse`：`ok: bool`
 
 ### 2. 路由查询（`charon` → `atlas`）
 - `ServiceInstance`：`node_id: String`、`protocol: Protocol`、`host: String`、`port: u16`（提供 `base_url(&self) -> String`）
-- `RouteResponse`：`service_name: String`、`client_ip: String`、`request_advice: RequestAdvice`、`instances: Vec<ServiceInstance>`
+- `RouteResponse`：`group: String`（默认 `"test"`）、`service_name: String`、`client_ip: String`、`request_advice: RequestAdvice`、`instances: Vec<ServiceInstance>`
 
 ### 3. 节点观测（运维查看）
-- `NodeSummary`：`node_id: String`、`campus_ip: String`、`services: Vec<LocalService>`、`last_seen_secs_ago: u64`
+- `NodeSummary`：`group: String`（默认 `"test"`）、`node_id: String`、`campus_ip: String`、`services: Vec<LocalService>`、`last_seen_secs_ago: u64`
 - `NodesResponse`：`nodes: Vec<NodeSummary>`

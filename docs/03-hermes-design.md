@@ -2,9 +2,9 @@
 
 ## 1. 模块职责
 
-`hermes` 部署在每台校内主机（如香橙派 1、香橙派 2 及后续更多节点）上，通过 `systemd` 开机自启。内部明确拆分为两个相互独立、并发运行的子系统：
+`hermes` 部署在每台校内主机（如香橙派 1、香橙派 2 及后续更多节点）上，通过 `systemd` 开机自启。内部拆分为两个并发运行的子系统：
 
-- **部分 A（`reporter/`，v0.1）**：自动探测本机校园网 DHCP IP → 对本地服务做健康检查 → 定时向 `atlas` 发送心跳。
+- **部分 A（`reporter/`，v0.1）**：自动探测本机校园网 DHCP IP → 对本地服务做健康检查 → 定时向 `atlas` 发送心跳；收到正常退出信号时主动发送 `deregister` 注销。
 - **部分 B（`tunnel/`，v0.2）**：类 `frpc` 反向 TCP 转发客户端，主动向 `atlas` 建加密长连接，将本机 SSH `22` 等运维端口映射出去。
 
 ---
@@ -17,13 +17,13 @@ hermes/
 ├── README.md
 ├── hermes.example.toml        # 配置样例
 └── src/
-    ├── main.rs                # 入口：读配置、启日志、拉起 reporter 与（v0.2）tunnel、响应 Ctrl-C
+    ├── main.rs                # 入口：读配置、启日志、拉起 reporter 与（v0.2）tunnel、监听退出信号优雅注销
     ├── config.rs              # HermesConfig / ServiceConfig / TunnelConfig
     ├── network.rs             # 校园网网卡 IPv4 自动探测（兼容 DHCP 变动）
-    ├── reporter/              # 部分 A：心跳与探活（v0.1）
+    ├── reporter/              # 部分 A：心跳、探活与主动注销（v0.1）
     │   ├── mod.rs
-    │   ├── health.rs          # 本机服务健康检查（HTTP / TCP 兜底）
-    │   └── heartbeat.rs       # 定时上报循环
+    │   ├── health.rs          # 本机服务 HTTP/TCP 探活
+    │   └── heartbeat.rs       # 定时上报循环与退出注销
     └── tunnel/                # 部分 B：类 frpc 反向转发（v0.2 预留）
         └── mod.rs
 ```
@@ -34,12 +34,12 @@ hermes/
 
 ```rust
 pub struct HermesConfig {
+    /// 所属分组（可选，默认 "test"）
+    pub group: String,
     /// 节点唯一名称，如 "orangepi-1"
     pub node_id: String,
     /// 云端 atlas 基础地址，如 "https://atlas.xjtu-launcher.cn"
     pub atlas_url: String,
-    /// 与 atlas 一致的集群认证 Token
-    pub token: String,
     /// 心跳发送周期（秒），默认 15（应明显小于 atlas 的 ttl=45）
     pub heartbeat_interval: u64,
     /// 本地服务探活超时（毫秒），默认 1500
@@ -55,11 +55,9 @@ pub struct HermesConfig {
 pub struct ServiceConfig {
     pub name: String,
     pub protocol: Protocol,
-    /// 本机服务监听地址，用于 TCP 探活，如 "127.0.0.1:8080"
-    pub local_addr: String,
-    /// 校内直连访问端口，如 8080
-    pub campus_port: u16,
-    /// 可选：HTTP 探活地址，如 "http://127.0.0.1:8080/health"；未填时退化为 TCP 连通探活
+    /// 必填：服务监听端口（校内直连端口；默认本机探活也连 127.0.0.1:{port}）
+    pub port: u16,
+    /// 可选：HTTP 探活 URL（如 "http://127.0.0.1:8080/health"）；未填时退化为 TCP 连通探活
     pub health_check: Option<String>,
 }
 
@@ -71,7 +69,7 @@ pub struct TunnelConfig {
 ```
 
 核心方法：
-- `HermesConfig::from_file(path: &Path) -> anyhow::Result<Self>`：加载并校验（`node_id`、`atlas_url`、`token` 非空；`heartbeat_interval > 0`）。
+- `HermesConfig::from_file(path: &Path) -> anyhow::Result<Self>`：加载并校验（`node_id`、`atlas_url` 非空；`group` 缺省回落 `"test"`；`heartbeat_interval > 0`）。
 
 ---
 
@@ -83,9 +81,9 @@ pub struct TunnelConfig {
 - `pub fn detect_campus_ip(preferred_interface: Option<&str>) -> anyhow::Result<IpAddr>`
 
 探测优先级（避开 Docker 虚拟网桥与回环地址）：
-1. 如果配置了 `campus_interface`（如 `Some("wlan0")`）：在 `if_addrs::get_if_addrs()` 中找到同名接口的非回环 IPv4，直接返回。
-2. 如果未指定网卡：过滤掉回环地址及常见虚拟网卡前缀（`lo`、`docker`、`br-`、`veth`、`virbr`、`utun`、`wg`、`tailscale`），在剩余 IPv4 中优先选 RFC1918 私网地址（特别是 `10.0.0.0/8`，如交大校园网 `10.69.x.x`）。
-3. 每次心跳前重新探测一次，校园网 DHCP 更换 IP 后自动生效，无需重启 `hermes`。
+1. 若指定了 `campus_interface`（如 `Some("wlan0")`）：在 `if_addrs::get_if_addrs()` 中取同名接口的非回环 IPv4。
+2. 未指定时：过滤回环及常见虚拟网卡前缀（`lo`、`docker`、`br-`、`veth`、`virbr`、`utun`、`wg`、`tailscale`），在剩余 IPv4 中优先选 RFC1918 私网地址（特别是 `10.0.0.0/8`）。
+3. 每次心跳前重新探测，校园网 DHCP 更换 IP 后自动刷新，无需重启 `hermes`。
 
 ### 4.2 本地服务探活（`reporter/health.rs`）
 
@@ -100,9 +98,9 @@ pub struct HealthChecker {
 - `pub fn new(timeout: Duration) -> anyhow::Result<Self>`
 - `pub async fn check(&self, service: &ServiceConfig) -> bool`
   - 若配置了 `service.health_check`：发 `GET` 请求，状态码 `2xx` 返回 `true`，否则 `false`；
-  - 若未配置 `health_check`：执行 `tokio::time::timeout(self.timeout, TcpStream::connect(&service.local_addr))`，建连成功返回 `true`。
+  - 若未配置 `health_check`：执行 `tokio::time::timeout(self.timeout, TcpStream::connect(("127.0.0.1", service.port)))`，建连成功返回 `true`。
 
-### 4.3 心跳上报器（`reporter/heartbeat.rs`）
+### 4.3 心跳上报与优雅注销（`reporter/heartbeat.rs`）
 
 ```rust
 pub struct HeartbeatReporter {
@@ -116,20 +114,18 @@ pub struct HeartbeatReporter {
 - `pub fn new(config: HermesConfig) -> anyhow::Result<Self>`
 - `pub async fn report_once(&self) -> anyhow::Result<HeartbeatResponse>`
   1. 调用 `detect_campus_ip(...)` 获取当前校园网 IP；
-  2. 依次（或并发）调用 `self.checker.check(svc)` 构造 `Vec<LocalService>`；
-  3. 组装 `HeartbeatRequest`（带当前 Unix 秒级时间戳）；
-  4. 带 `Authorization: Bearer <token>` 向 `{atlas_url}{PATH_HEARTBEAT}` 发 `POST` 并解析 `HeartbeatResponse`。
-- `pub async fn run_forever(&self)`
-  - 启动后立刻上报一次（不等第一个周期结束），之后按 `heartbeat_interval` 循环执行 `report_once()`；
-  - 单次失败仅 `tracing::warn!` 记录错误，**绝不退出进程**，等待下一周期自动恢复。
+  2. 对每个 `ServiceConfig` 调用 `self.checker.check(svc)` 构造 `Vec<LocalService>`（**即使服务探活失败，也照常上报 `healthy = false`**，这样 `/nodes` 能区分“机器活着、服务挂了”，同时 `/route` 不会把坏服务分给客户端）；
+  3. 组装 `HeartbeatRequest`（带 `group`、当前 Unix 秒级时间戳），向 `{atlas_url}{PATH_HEARTBEAT}` 发 `POST`。
+- `pub async fn deregister(&self) -> anyhow::Result<()>`
+  - 使用 **2 秒短超时** 向 `{atlas_url}{PATH_DEREGISTER}` 发送 `DeregisterRequest`，避免网络异常时卡住 `systemd` 关机流程。
+- `pub async fn run_until_shutdown(&self)`
+  - 启动后立刻上报一次，之后按 `heartbeat_interval` 循环执行 `report_once()`（单次失败只打 `warn!` 日志，不退出进程）；
+  - 监听 `Ctrl-C` / `SIGTERM`，触发时退出循环并调用一次 `deregister()` 后干净退出。
 
 ---
 
 ## 5. v0.2 类 `frpc` 反向隧道预留设计（`tunnel/`，暂不实现）
 
 二期在 `tunnel/mod.rs` 中补充：
-- `TunnelClient`：与 `HeartbeatReporter` 各自在独立 `tokio::spawn` 任务中运行，互不影响。
-- 核心方法：
-  - `TunnelClient::run_forever(&self)`：外层带指数退避重连循环（1s → 2s → 4s → 上限 30s）；
-  - `TunnelClient::connect_and_serve(&self)`：TLS 握手 + 鉴权上报 `tunnels` 列表 + 建立 `yamux` 会话，循环接收来自云端的子流并用 `tokio::io::copy_bidirectional` 桥接到对应 `local_addr`。
-- 上线验证稳定后，即可替代香橙派上现有的 `pi-tunnel.service`。
+- `TunnelClient`：与 `HeartbeatReporter` 并发运行，外层带指数退避重连循环（1s → 2s → 4s → 上限 30s）；
+- 内部基于 `tokio-rustls` + `yamux` + `tokio::io::copy_bidirectional` 桥接云端端口到本地 `local_addr`，稳定后可替代香橙派现有的 `pi-tunnel.service`。

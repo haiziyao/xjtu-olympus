@@ -20,9 +20,9 @@
 | 编号 | 所属组件 | 需求描述 | 目标版本 |
 |---|---|---|---|
 | FR-01 | `proto` | 定义三端共享的强类型协议结构体、枚举与路径常量 | v0.1（已完成） |
-| FR-02 | `atlas` | 接收校内节点心跳并维护内存注册表，支持 TTL 超时自动摘除 | v0.1 |
-| FR-03 | `atlas` | 提供路由查询接口，结合客户端来源 IP 给出 `Direct` / `Proxy` 建议并返回健康实例列表 | v0.1 |
-| FR-04 | `atlas` | 提供受鉴权的集群节点状态查询接口，方便运维排错 | v0.1 |
+| FR-02 | `atlas` | 接收校内节点心跳与主动注销，按 `(group, node_id)` 维护内存注册表（默认 `group = "test"`），支持 `ttl` 超时自动摘除 | v0.1 |
+| FR-03 | `atlas` | 提供路由查询接口，结合客户端来源 IP 给出 `Direct` / `Proxy` 建议并按固定顺序返回健康实例列表 | v0.1 |
+| FR-04 | `atlas` | 提供集群节点状态查询接口（支持按 `group` 过滤），方便运维排错 | v0.1 |
 | FR-05 | `hermes` | 自动探测本机校园网网卡当前 DHCP IPv4（不强改物理网卡为静态 IP） | v0.1 |
 | FR-06 | `hermes` | 定期对本机声明的服务做健康探活，并按周期向 `atlas` 上报心跳 | v0.1 |
 | FR-07 | `charon` | 向 `atlas` 拉取路由（带短期缓存），按 `RequestAdvice` 执行「短超时直连 → 失败自动降级 WebVPN」 | v0.1 |
@@ -37,6 +37,9 @@
 - **不修改校内物理网卡为静态 IP**：校园无线网（如 `XJTU_STU`）由学校 DHCP 统一管理（含租期回收与二层安全校验），`hermes` 始终顺应 DHCP 并通过心跳自动刷新最新 IP。
 - **不通过学校 WebVPN 承载 SSH（22 端口）运维**：WebVPN 是 L7 HTTP/HTTPS 反向代理，不支持原生 L4 TCP 22；运维层与业务层彻底解耦，走独立反向 TCP 隧道。
 - **v0.1 不引入数据库 / Redis**：`atlas` 注册表全部存内存，靠节点定时心跳自愈，重启后 15 秒内自动重建全量状态。
+- **`atlas` 不承担网关/负载均衡职责**：`atlas` 只负责 IP 同步与服务注册发现，按 `node_id` 固定顺序返回健康实例；未来校内节点增多需要流控与负载均衡时，在校内部署独立 Gateway 并只把 Gateway 注册到 `atlas`。
+- **v0.1 不做强制 Token 鉴权**：改用 Nacos 风格的 `group` 分组机制（默认 `"test"`）实现环境隔离与内部约定；如后续公网暴露需要，再增量补可选 Token 校验。
+- **`charon` 暂不强耦合 `XJTU-Login-Core`**：`XJTU-Login-Core` 仍在重构中，v0.1 通过 `WebVpnAdapter` trait 解耦并先用轻量占位适配器完成闭环，待 `XJTU-Login-Core` 跑通后再做 v0.3 集成。
 - **不负责多校内节点之间的数据同步**：当多台校内主机跑无状态业务 API 时，建议共用同一主库，避免数据分叉（不在本中间件职责内）。
 
 ---
@@ -114,8 +117,8 @@ xjtu-olympus/
 
 1. **全线纯 Rust TLS（`rustls`）**：避免 OpenSSL 动态库依赖，保障 macOS / x86_64 Linux / ARM64 香橙派（openEuler 22.03）一致编译。
 2. **依赖与 `XJTU-Login-Core` 对齐**：统一 Rust Edition 2024、`tokio 1`、`reqwest 0.12`、`serde 1`、`thiserror 2`、`url 2`。
-3. **鉴权与防伪造**：
-   - `POST /api/v1/heartbeat` 与 `GET /api/v1/nodes` 强制校验 `Authorization: Bearer <token>`；
+3. **分组隔离与防伪造**：
+   - 使用 `group`（默认 `"test"`）区分测试/正式环境与不同项目组；
    - 仅在配置 `trust_proxy_headers = true`（且确认 `atlas` 只监听 `127.0.0.1` 由本机 Nginx 反代）时才读取 `X-Real-IP` / `X-Forwarded-For`，防止公网伪造请求头绕过来源判断。
 4. **优雅降级与自愈**：
    - `hermes` 网络抖动发心跳失败绝不退出进程，持续按周期重试；
