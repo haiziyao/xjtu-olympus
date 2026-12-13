@@ -50,11 +50,20 @@
 xjtu-olympus/
 ├── Cargo.toml        # Cargo Workspace 根配置与共享依赖
 ├── README.md         # 总览文档（本文件）
-├── proto/            # 三端共享协议结构体（只依赖 serde）
-├── atlas/            # 云端注册中心与调度端
-├── hermes/           # 校内节点守护进程（上报 + 类 frpc 转发）
+├── docs/             # 需求规格、总架构与三组件详细设计文档
+├── deploy/           # systemd 部署服务模板
+├── proto/            # 三端共享协议结构体（只依赖 serde，已完成 v0.1）
+├── atlas/            # 云端注册中心与调度端（含 atlas.example.toml）
+├── hermes/           # 校内节点守护进程（含 hermes.example.toml）
 └── charon/           # 客户端消费与智能路由模块（未来支持 TUN）
 ```
+
+## 设计文档
+
+- [01. 需求规格与总体架构设计](./docs/01-requirements-and-architecture.md)
+- [02. `atlas` 详细设计（云端注册与调度中心）](./docs/02-atlas-design.md)
+- [03. `hermes` 详细设计（校内节点守护进程）](./docs/03-hermes-design.md)
+- [04. `charon` 详细设计（客户端消费与智能路由）](./docs/04-charon-design.md)
 
 ## 分阶段路线图
 
@@ -72,9 +81,9 @@ xjtu-olympus/
 
 ## 当前状态
 
-> 🚧 项目处于 **初始化与设计阶段**：已完成 Workspace 脚手架与模块划分，尚未引入业务第三方依赖，下一步将确定依赖选型、协议细节与工程量预估。
+> 🚧 项目处于 **设计完成、即将进入 v0.1 开发阶段**：已完成详细设计文档（`docs/`）、目录与模块划分、v0.1 依赖对齐以及 `proto` 协议库实现与测试；下一步将按设计文档依次实现 `atlas` → `hermes` → `charon`。
 
 ```bash
-# 验证当前脚手架可编译
-cargo check
+# 校验整个 Workspace 编译与协议单元测试
+cargo test
 ```
