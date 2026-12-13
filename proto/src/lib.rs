@@ -1,5 +1,108 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+pub const PATH_HEARTBEAT: &str = "/api/v1/heartbeat";
+pub const PATH_ROUTE: &str = "/api/v1/route";
+pub const PATH_NODES: &str = "/api/v1/nodes";
+
+/// 请求协议
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    Http,
+    Https,
+}
+
+impl Protocol {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Https => "https",
+        }
+    }
+}
+
+impl fmt::Display for Protocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// 云端给消费端的请求方式建议
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestAdvice {
+    /// 建议先尝试校内直连
+    Direct,
+    /// 建议直接走代理（WebVPN）
+    Proxy,
+}
+
+/// hermes 上报的本机单个服务实例
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalService {
+    pub service_name: String,
+    pub protocol: Protocol,
+    pub port: u16,
+    pub healthy: bool,
+}
+
+/// 节点心跳请求（hermes -> atlas）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeartbeatRequest {
+    pub node_id: String,
+    pub campus_ip: String,
+    pub services: Vec<LocalService>,
+    pub timestamp: u64,
+}
+
+/// 节点心跳响应（atlas -> hermes）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeartbeatResponse {
+    pub ok: bool,
+    /// 租期（秒），超过该时间未续租将被摘除
+    pub ttl: u64,
+}
+
+/// 某个服务的单个可用实例
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceInstance {
+    pub node_id: String,
+    pub protocol: Protocol,
+    pub host: String,
+    pub port: u16,
+}
+
+impl ServiceInstance {
+    /// 拼装基础访问地址，例如 "http://10.69.254.9:8080"
+    pub fn base_url(&self) -> String {
+        format!("{}://{}:{}", self.protocol, self.host, self.port)
+    }
+}
+
+/// 路由查询响应（atlas -> charon）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteResponse {
+    pub service_name: String,
+    pub client_ip: String,
+    pub request_advice: RequestAdvice,
+    pub instances: Vec<ServiceInstance>,
+}
+
+/// 单个在线节点摘要（运维观测）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeSummary {
+    pub node_id: String,
+    pub campus_ip: String,
+    pub services: Vec<LocalService>,
+    pub last_seen_secs_ago: u64,
+}
+
+/// 全部在线节点列表响应（GET /api/v1/nodes）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodesResponse {
+    pub nodes: Vec<NodeSummary>,
 }
 
 #[cfg(test)]
@@ -7,8 +110,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
+    fn heartbeat_round_trip() {
+        let req = HeartbeatRequest {
+            node_id: "orangepi-1".into(),
+            campus_ip: "10.69.254.9".into(),
+            services: vec![LocalService {
+                service_name: "community-api".into(),
+                protocol: Protocol::Http,
+                port: 8080,
+                healthy: true,
+            }],
+            timestamp: 1_797_192_000,
+        };
+
+        let json = serde_json::to_string(&req).expect("serialize heartbeat");
+        assert!(json.contains("\"protocol\":\"http\""));
+
+        let decoded: HeartbeatRequest = serde_json::from_str(&json).expect("deserialize heartbeat");
+        assert_eq!(decoded, req);
+
+        let resp = HeartbeatResponse { ok: true, ttl: 45 };
+        let resp_json = serde_json::to_string(&resp).expect("serialize response");
+        assert!(resp_json.contains("\"ttl\":45"));
+    }
+
+    #[test]
+    fn route_response_format_and_base_url() {
+        let instance = ServiceInstance {
+            node_id: "orangepi-1".into(),
+            protocol: Protocol::Http,
+            host: "10.69.254.9".into(),
+            port: 8080,
+        };
+        assert_eq!(instance.base_url(), "http://10.69.254.9:8080");
+
+        let route = RouteResponse {
+            service_name: "community-api".into(),
+            client_ip: "202.117.12.34".into(),
+            request_advice: RequestAdvice::Proxy,
+            instances: vec![instance],
+        };
+
+        let json = serde_json::to_string(&route).expect("serialize route");
+        assert!(json.contains("\"request_advice\":\"proxy\""));
+        assert!(json.contains("\"protocol\":\"http\""));
+
+        let decoded: RouteResponse = serde_json::from_str(&json).expect("deserialize route");
+        assert_eq!(decoded, route);
+    }
+
+    #[test]
+    fn nodes_response_round_trip() {
+        let resp = NodesResponse {
+            nodes: vec![NodeSummary {
+                node_id: "orangepi-1".into(),
+                campus_ip: "10.69.254.9".into(),
+                services: vec![LocalService {
+                    service_name: "community-api".into(),
+                    protocol: Protocol::Https,
+                    port: 443,
+                    healthy: true,
+                }],
+                last_seen_secs_ago: 3,
+            }],
+        };
+
+        let json = serde_json::to_string(&resp).expect("serialize nodes");
+        assert!(json.contains("\"protocol\":\"https\""));
+
+        let decoded: NodesResponse = serde_json::from_str(&json).expect("deserialize nodes");
+        assert_eq!(decoded, resp);
     }
 }
