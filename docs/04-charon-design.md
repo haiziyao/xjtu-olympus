@@ -1,181 +1,116 @@
-# 04. `charon` 详细设计（客户端消费与智能路由）
+# 04. `charon` 详细设计（统一传输内核 `charon-core` + 轻量应用 `charon-app`）
 
-## 1. 模块职责与演进定位
+> **当前排期状态**：`charon` 暂缓编码实现，待西交 WebVPN 登录与访问链路完全验证跑通后再启动；先完成 `atlas` 与 `hermes` 的设计、编码与真机上线。
 
-`charon` 同时提供 **库接口（`lib.rs`）** 与 **独立 CLI Demo（`main.rs`）**：
+## 1. 核心定位与依赖关系（关键架构）
 
-- **v0.1（独立验证）**：向 `atlas` 查询目标服务路由（支持 `group`，默认 `"test"`），执行「短超时校内直连 → 失败自动降级 WebVPN」核心状态机；先使用轻量占位/可配置 `WebVpnAdapter` 验证链路，不依赖尚未重构完成的 `XJTU-Login-Core`。
-- **v0.3（生态集成）**：待 `XJTU-Login-Core` 重构并跑通后，通过 `WebVpnAdapter` trait 正式集成，复用其统一身份认证与 WebVPN 会话。
-- **v1.x（远期畅想）**：在 `tun/` 模块扩展本地分流代理或虚拟网卡模式，登录后系统级仅接管 `*.xjtu-launcher.cn` 流量。
+`charon` 是整个西交生态的**统一访问与传输底座**，拆分为 **`charon-core`** 和 **`charon-app`** 两部分。
+
+**依赖方向（由下而上）**：`XJTU-Login-Core` 与 `charon-app` **共同依赖 `charon-core`**，而不是反向依赖：
+
+```text
+                    ┌──────────────────────────────────────────────┐
+                    │           charon-core（底层核心库）            │
+                    │  • 西交账号密码统一登录与会话管理               │
+                    │  • 对接 atlas 路由查询 + 缓存与直连冷却         │
+                    │  • 无痛自动访问（优先校内直连，不通自动转 WebVPN）│
+                    │  • 同时单独暴露：纯直连接口 & 纯 WebVPN 接口    │
+                    └──────────────────┬──────────────┬────────────┘
+                                       │              │
+                        ┌──────────────┘              └──────────────┐
+                        ▼                                            ▼
+          ┌──────────────────────────┐                ┌──────────────────────────┐
+          │       charon-app         │                │     XJTU-Login-Core      │
+          │  • 极轻量的独立端应用/服务 │                │  • 依赖 charon-core       │
+          │  • 支持两种运行形态：      │                │  • 专注上层校园业务便利   │
+          │    1) 无界面纯后台服务     │                │    服务（思源/教务/社区等）│
+          │    2) 带轻量 GUI 客户端    │                └──────────────────────────┘
+          │  • 远期承载本地分流 / TUN  │
+          └──────────────────────────┘
+```
 
 ---
 
-## 2. 目录与文件规划
+## 2. 两部分职责划分
+
+### 2.1 `charon-core`（底层核心库）
+1. **统一身份登录与会话**：封装西交账号密码登录、Cookie / 会话持久化与自动续期，彻底收口认证与网络细节。
+2. **三套访问接口并存**：
+   - **自动模式（Auto，默认推荐）**：查 `atlas` 路由（支持 `group`，默认 `"test"`）→ 按 `RequestAdvice` 执行「短超时校内直连 → 全部候选失败触发 60 秒直连冷却 → 自动无痛切 WebVPN」；
+   - **显式直连模式（Direct）**：单独暴露不走 WebVPN 的纯直连请求接口（适合已知必须在校内直连的场景）；
+   - **显式 WebVPN 模式（WebVPN / Proxy）**：单独暴露强制走学校 WebVPN 的请求接口（自动完成 URL 改写与会话携带）。
+3. **路由缓存与熔断冷却**：短期缓存 `atlas` 路由结果（默认 30s）与直连失败冷却状态（默认 60s），并提供 `invalidate_cache()` 给上层在网络切换时手动清空。
+
+### 2.2 `charon-app`（轻量独立客户端 / 后台服务）
+- 基于 `charon-core` 构建一个体积极小的独立程序，支持 **两种形态**：
+  1. **无界面模式（Headless Service）**：直接作为本地后台服务启动（如提供本地代理 / 本地 HTTP 入口 / 远期 TUN 分流），不带图形界面；
+  2. **带客户端界面模式（Lightweight GUI）**：套一层极轻量的桌面 UI（如 Slint 等），方便登录西交账号、查看当前走直连还是 WebVPN、一键开关后台服务。
+- 远期演进：在本机仅接管 `*.xjtu-launcher.cn` 等指定域名流量，系统级实现自动直连与 WebVPN 无感降级。
+
+---
+
+## 3. 未来目录规划（待启动 `charon` 阶段拆分为两个 crate 或子模块）
+
+待 WebVPN 链路验证跑通、正式启动 `charon` 开发时，可按以下结构落地：
 
 ```text
 charon/
-├── Cargo.toml
 ├── README.md
-└── src/
-    ├── lib.rs                 # 库导出入口（供 XJTU-Login-Core 直接依赖）
-    ├── main.rs                # 独立 CLI Demo 入口（方便脱离 Launcher 单独联调）
-    ├── error.rs               # CharonError 错误枚举（thiserror）
-    ├── cache.rs               # 路由结果缓存 + 直连熔断冷却状态
-    ├── router.rs              # 核心调度器 CharonRouter 与直连/降级状态机
-    ├── transport/             # 传输层抽象
-    │   ├── mod.rs             # CharonRequest / CharonResponse / trait WebVpnAdapter
-    │   ├── direct.rs          # 短超时校内直连执行器
-    │   └── proxy.rs           # Demo 阶段的 WebVPN 占位/配置适配器
-    └── tun/                   # v1.x 本地分流 / TUN 模式（远期预留目录）
-        └── mod.rs
+├── charon-core/               # 底层库：登录 + atlas 路由 + 自动/直连/WebVPN 三套接口
+│   ├── Cargo.toml
+│   └── src/
+│       ├── lib.rs
+│       ├── auth.rs            # 西交账号密码登录与会话管理
+│       ├── error.rs           # CharonError (thiserror)
+│       ├── cache.rs           # 路由缓存与直连冷却 (RouterCache)
+│       ├── router.rs          # 核心调度器 CharonRouter
+│       └── transport/
+│           ├── mod.rs         # CharonRequest / CharonResponse / RouteChannel
+│           ├── direct.rs      # 显式直连执行器
+│           └── webvpn.rs      # 显式 WebVPN 改写与执行器
+└── charon-app/                # 独立轻量服务 + 可选轻量 GUI 客户端
+    ├── Cargo.toml
+    └── src/
+        ├── main.rs            # 支持 --headless 纯服务模式与 GUI 模式
+        ├── service.rs         # 本地常驻服务（代理 / 远期 TUN 分流）
+        └── ui/                # 可选轻量桌面界面
 ```
 
 ---
 
-## 3. 核心数据结构、Trait 与方法签名
-
-### 3.1 错误类型（`error.rs`）
+## 4. `charon-core` 核心结构与接口草案（供后续启动时参考）
 
 ```rust
-#[derive(Debug, thiserror::Error)]
-pub enum CharonError {
-    #[error("failed to query atlas route: {0}")]
-    AtlasUnreachable(String),
-
-    #[error("no healthy instance available for service '{0}'")]
-    NoHealthyInstance(String),
-
-    #[error("direct request failed: {0}")]
-    DirectFailed(String),
-
-    #[error("proxy (WebVPN) request failed: {0}")]
-    ProxyFailed(String),
-
-    #[error("invalid url: {0}")]
-    InvalidUrl(String),
-}
-```
-
-### 3.2 传输层抽象（`transport/mod.rs`）
-
-保持请求/响应结构极简，既方便独立 Demo 测试，也容易在 `XJTU-Login-Core` 里做薄封装：
-
-```rust
-pub struct CharonRequest {
-    pub method: reqwest::Method,
-    /// 相对路径与查询串，例如 "/health" 或 "/api/me?foo=1"
-    pub path: String,
-    pub headers: reqwest::header::HeaderMap,
-    pub body: Option<Vec<u8>>,
-}
-
-pub struct CharonResponse {
-    pub status: reqwest::StatusCode,
-    pub headers: reqwest::header::HeaderMap,
-    pub body: Vec<u8>,
-    /// 记录本次实际命中的通道，便于日志观测与排错
-    pub via: RouteChannel,
+pub struct CharonConfig {
+    pub atlas_url: String,
+    pub group: String,                 // 默认 "test"
+    pub direct_timeout: Duration,      // 默认 800ms
+    pub route_cache_ttl: Duration,     // 默认 30s
+    pub direct_fail_cooldown: Duration,// 默认 60s
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteChannel {
     Direct,
-    Proxy,
+    WebVpn,
 }
 
-/// WebVPN 降级适配器：由上层（Demo 或 XJTU-Login-Core）注入具体实现
-pub trait WebVpnAdapter: Send + Sync {
-    fn send_via_webvpn(
-        &self,
-        target_url: &str,
-        req: &CharonRequest,
-    ) -> impl std::future::Future<Output = Result<CharonResponse, CharonError>> + Send;
-}
-```
+pub struct CharonClient { ... }
 
-> **为什么用 trait 解耦？**  
-> `XJTU-Login-Core` 已经内置了交大 WebVPN 的 AES URL 加密和 `reqwest_cookie_store` 会话管理。通过 `WebVpnAdapter`，`charon` 自身无需反向依赖 `XJTU-Login-Core`，保持轻量且可单独做单元测试；集成时只需在 `XJTU-Login-Core` 里为 `ContextLogin` 实现这一个方法即可。
+impl CharonClient {
+    /// 账号密码登录并建立校园/WebVPN 会话
+    pub async fn login(&self, username: &str, password: &str) -> Result<(), CharonError>;
 
-### 3.3 缓存与熔断冷却（`cache.rs`）
+    /// 自动模式：查 atlas -> 优先校内直连 -> 失败自动无痛转 WebVPN
+    pub async fn request_auto(&self, service_name: &str, req: CharonRequest) -> Result<CharonResponse, CharonError>;
 
-```rust
-pub struct RouteCacheEntry {
-    pub route: RouteResponse,
-    pub fetched_at: Instant,
-}
+    /// 显式直连模式（非 WebVPN）
+    pub async fn request_direct(&self, url: &str, req: CharonRequest) -> Result<CharonResponse, CharonError>;
 
-pub struct RouterCache {
-    routes: RwLock<HashMap<String, RouteCacheEntry>>,
-    /// 若直连最近失败过，在冷却期结束前跳过直连试探，避免每个请求重复卡顿
-    direct_blocked_until: RwLock<Option<Instant>>,
-    route_ttl: Duration,
-    direct_cooldown: Duration,
+    /// 显式 WebVPN 模式
+    pub async fn request_webvpn(&self, target_url: &str, req: CharonRequest) -> Result<CharonResponse, CharonError>;
+
+    /// 手动清空路由缓存与直连冷却状态
+    pub async fn invalidate_cache(&self);
 }
 ```
-
-方法设计：
-- `pub async fn get_route(&self, service_name: &str) -> Option<RouteResponse>`
-- `pub async fn put_route(&self, service_name: String, route: RouteResponse)`
-- `pub async fn is_direct_in_cooldown(&self) -> bool`
-- `pub async fn mark_direct_failed(&self)`
-- `pub async fn clear(&self)`（网络切换时调用，例如电脑回到宿舍连上校园网后立刻清空冷却状态）
-
-### 3.4 核心路由器（`router.rs`）
-
-```rust
-pub struct CharonConfig {
-    /// 云端 atlas 地址，如 "https://atlas.xjtu-launcher.cn"
-    pub atlas_url: String,
-    /// 默认查询分组，默认 "test"
-    pub group: String,
-    /// 校内直连短超时，默认 800ms
-    pub direct_timeout: Duration,
-    /// 路由结果缓存时长，默认 30s
-    pub route_cache_ttl: Duration,
-    /// 直连失败后的冷却时长，默认 60s
-    pub direct_fail_cooldown: Duration,
-}
-
-pub struct CharonRouter<A: WebVpnAdapter> {
-    config: CharonConfig,
-    atlas_client: reqwest::Client,
-    direct_client: reqwest::Client,
-    adapter: A,
-    cache: RouterCache,
-}
-```
-
-核心方法：
-- `pub fn new(config: CharonConfig, adapter: A) -> Result<Self, CharonError>`
-- `pub async fn fetch_route(&self, service_name: &str) -> Result<RouteResponse, CharonError>`
-  - 先查缓存，未命中则向 `{atlas_url}{PATH_ROUTE}?group={group}&service={service_name}` 拉取并写入缓存。
-- `pub async fn request(&self, service_name: &str, req: CharonRequest) -> Result<CharonResponse, CharonError>`
-  - **状态机流程**：
-    1. `fetch_route(service_name)` 拿到 `RouteResponse`；若 `instances` 为空，返回 `NoHealthyInstance`。
-    2. 判断是否尝试直连：`route.request_advice == RequestAdvice::Direct && !cache.is_direct_in_cooldown()`：
-       - **是**：按 `instances` 列表顺序依次用 `direct_client`（800ms 短超时）尝试直连；任意实例成功则立刻返回 `via: RouteChannel::Direct`；**仅当所有候选实例直连均失败时**，才调用 `cache.mark_direct_failed()` 进入 60 秒冷却并无缝落入步骤 3。
-       - **否**：直接进入步骤 3（0 等待）。
-    3. 取首个实例拼出 `target_url`，调用 `self.adapter.send_via_webvpn(&target_url, &req)`，返回 `via: RouteChannel::Proxy`。
-- `pub async fn invalidate_cache(&self)`
-
----
-
-## 4. 独立 CLI Demo 形态（`main.rs`）
-
-v0.1 的 `charon` 命令行工具用于快速演示和端到端联调，例如：
-```bash
-# 请求名为 community-api 的服务下的 /health 接口，打印实际走的是 Direct 还是 Proxy、耗时与返回体
-cargo run -p charon -- \
-  --atlas-url http://127.0.0.1:9000 \
-  --service community-api \
-  --path /health
-```
-Demo 阶段可提供一个极简 `MockOrCookieWebVpnAdapter`，方便你在未集成 `XJTU-Login-Core` 前直接验证「直连成功」与「直连超时自动降级」两条分支。
-
----
-
-## 5. v1.x 本地分流 / TUN 远期预留（`tun/`，暂不实现）
-
-远期如需实现“本地启动后仅接管 `*.xjtu-launcher.cn` 流量并自动直连/降级”：
-- 优先评估轻量方案：**本地 HTTP/SOCKS5 代理 + 域名分流规则（PAC / 系统代理）**，直接复用 `CharonRouter`；
-- 如需真正无感拦截所有非代理感知程序，再基于现成 TUN/代理工具或 `tun-rs` 接入 `CharonRouter`。

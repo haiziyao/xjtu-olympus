@@ -25,12 +25,12 @@
 | FR-04 | `atlas` | 提供集群节点状态查询接口（支持按 `group` 过滤），方便运维排错 | v0.1 |
 | FR-05 | `hermes` | 自动探测本机校园网网卡当前 DHCP IPv4（不强改物理网卡为静态 IP） | v0.1 |
 | FR-06 | `hermes` | 定期对本机声明的服务做健康探活，并按周期向 `atlas` 上报心跳 | v0.1 |
-| FR-07 | `charon` | 向 `atlas` 拉取路由（带短期缓存），按 `RequestAdvice` 执行「短超时直连 → 失败自动降级 WebVPN」 | v0.1 |
-| FR-08 | `charon` | 提供独立 CLI Demo 验证链路，同时暴露库接口（`lib.rs`）供集成 | v0.1 |
+| FR-07 | `charon` | `charon-core` 封装西交账号密码登录、查 `atlas` 路由、无痛自动直连/WebVPN 降级，并单独暴露显式直连与显式 WebVPN 接口（待 WebVPN 链路跑通后启动） | v0.3 |
+| FR-08 | `charon` | `charon-app` 基于 `charon-core` 提供极轻量独立程序，支持「无界面后台服务」与「带轻量 GUI 客户端」两种运行形态 | v0.3+ |
 | FR-09 | `atlas` + `hermes` | 内置类 `frps` / `frpc` 反向 TCP 转发模块（基于 TLS + 多路复用），支持校外 SSH 22 等运维端口访问，替代手工 `pi-tunnel.service` | v0.2 |
 | FR-10 | `deploy` | 提供标准 `systemd` 服务模板与配置样例，支持一键部署自启 | v0.2 |
-| FR-11 | `charon` | 与 `XJTU-Login-Core` 正式集成，复用统一身份认证与 WebVPN 会话能力 | v0.3 |
-| FR-12 | `charon` | 远期探索：本地 TUN / 分流代理模式，登录后系统级仅接管 `*.xjtu-launcher.cn` 流量 | v1.x（暂不做） |
+| FR-11 | `charon` | `XJTU-Login-Core` 改为依赖 `charon-core`，在其之上封装各类校园业务便利服务（思源/教务/社区等） | v0.3 |
+| FR-12 | `charon` | 远期探索：`charon-app` 扩展本地 TUN / 分流代理模式，登录后系统级仅接管 `*.xjtu-launcher.cn` 流量 | v1.x（暂不做） |
 
 ### 2.2 明确的非目标（Non-Goals）
 
@@ -39,7 +39,7 @@
 - **v0.1 不引入数据库 / Redis**：`atlas` 注册表全部存内存，靠节点定时心跳自愈，重启后 15 秒内自动重建全量状态。
 - **`atlas` 不承担网关/负载均衡职责**：`atlas` 只负责 IP 同步与服务注册发现，按 `node_id` 固定顺序返回健康实例；未来校内节点增多需要流控与负载均衡时，在校内部署独立 Gateway 并只把 Gateway 注册到 `atlas`。
 - **v0.1 不做强制 Token 鉴权**：改用 Nacos 风格的 `group` 分组机制（默认 `"test"`）实现环境隔离与内部约定；如后续公网暴露需要，再增量补可选 Token 校验。
-- **`charon` 暂不强耦合 `XJTU-Login-Core`**：`XJTU-Login-Core` 仍在重构中，v0.1 通过 `WebVpnAdapter` trait 解耦并先用轻量占位适配器完成闭环，待 `XJTU-Login-Core` 跑通后再做 v0.3 集成。
+- **`charon` 暂缓实现，且作为最底层依赖**：待 WebVPN 登录访问链路验证跑通后再开发 `charon`；架构上由 `charon-core` 封装统一登录与直连/WebVPN 访问能力，上层的 `XJTU-Login-Core` 与 `charon-app` 共同依赖 `charon-core`。
 - **不负责多校内节点之间的数据同步**：当多台校内主机跑无状态业务 API 时，建议共用同一主库，避免数据分叉（不在本中间件职责内）。
 
 ---
