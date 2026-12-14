@@ -65,6 +65,7 @@ export component CharonWindow inherits Window {
     title: "Charon";
     preferred-width: 372px;
     min-width: 356px;
+    max-width: 420px;
     background: #0b1120;
 
     in-out property <string> username: "";
@@ -81,7 +82,7 @@ export component CharonWindow inherits Window {
     in-out property <bool> autostart-enabled: false;
     in-out property <bool> channel-enabled: false;
     in-out property <string> status-pill: "等待连接 Atlas...";
-    in-out property <string> footer-text: "";
+    in-out property <string> footer-text: "就绪";
     in-out property <bool> footer-error: false;
 
     callback config-changed();
@@ -90,10 +91,11 @@ export component CharonWindow inherits Window {
     callback toggle-autostart();
     callback toggle-channel();
     callback open-portal();
+    callback open-log-file();
 
     VerticalBox {
-        padding: 22px;
-        spacing: 14px;
+        padding: 20px;
+        spacing: 13px;
 
         // 顶部居中：图标 + 标题 + 1 行状态胶囊
         VerticalLayout {
@@ -104,15 +106,15 @@ export component CharonWindow inherits Window {
                 alignment: center;
                 Image {
                     source: @image-url("../../assets/icons/charon.svg");
-                    width: 58px;
-                    height: 58px;
+                    width: 56px;
+                    height: 56px;
                 }
             }
 
             Text {
                 text: "Charon";
                 color: #eef2ff;
-                font-size: 22px;
+                font-size: 21px;
                 font-weight: 700;
                 horizontal-alignment: center;
             }
@@ -154,7 +156,7 @@ export component CharonWindow inherits Window {
                         padding-right: 10px;
                         alignment: center;
                         Text {
-                            text: "打开 hub.xjtu.cn ↗";
+                            text: "打开主页 ↗";
                             color: #ffce5d;
                             font-size: 11px;
                             font-weight: 600;
@@ -178,14 +180,14 @@ export component CharonWindow inherits Window {
             border-color: #eef2ff16;
 
             VerticalBox {
-                padding: 16px;
+                padding: 15px;
                 spacing: 10px;
 
                 LineEdit {
                     text <=> root.username;
                     placeholder-text: "西交 NetID / 学号";
                     enabled: !root.busy;
-                    height: 38px;
+                    height: 36px;
                     edited => { root.config-changed(); }
                     accepted => { root.submit-login(); }
                 }
@@ -195,7 +197,7 @@ export component CharonWindow inherits Window {
                     placeholder-text: "统一身份认证密码";
                     input-type: InputType.password;
                     enabled: !root.busy;
-                    height: 38px;
+                    height: 36px;
                     edited => { root.config-changed(); }
                     accepted => { root.submit-login(); }
                 }
@@ -205,7 +207,7 @@ export component CharonWindow inherits Window {
 
                     Rectangle {
                         width: 104px;
-                        height: 38px;
+                        height: 36px;
                         border-radius: 9px;
                         background: #0e162a;
                         border-width: 1px;
@@ -230,13 +232,13 @@ export component CharonWindow inherits Window {
                         text <=> root.captcha-code;
                         placeholder-text: "输入左侧验证码";
                         enabled: !root.busy;
-                        height: 38px;
+                        height: 36px;
                         accepted => { root.submit-login(); }
                     }
                 }
 
                 ActionButton {
-                    label: root.busy ? "登录中..." :
+                    label: root.busy ? "处理中..." :
                         (root.logged-in ? "已登录 · " + root.logged-in-user + "（重新登录）" : "登录");
                     enabled: !root.busy;
                     success: root.logged-in;
@@ -253,10 +255,9 @@ export component CharonWindow inherits Window {
             border-color: #eef2ff16;
 
             VerticalBox {
-                padding: 16px;
-                spacing: 12px;
+                padding: 15px;
+                spacing: 11px;
 
-                // 行 1：开机自启动
                 HorizontalLayout {
                     alignment: space-between;
                     Text {
@@ -275,7 +276,6 @@ export component CharonWindow inherits Window {
 
                 Rectangle { height: 1px; background: #eef2ff10; }
 
-                // 行 2：校园通道（一键总控 Split DNS + 系统代理绕过 + 免端口转发）
                 HorizontalLayout {
                     alignment: space-between;
                     VerticalLayout {
@@ -304,7 +304,6 @@ export component CharonWindow inherits Window {
 
                 Rectangle { height: 1px; background: #eef2ff10; }
 
-                // 行 3：Atlas 地址
                 VerticalLayout {
                     spacing: 6px;
                     Text {
@@ -325,13 +324,53 @@ export component CharonWindow inherits Window {
             }
         }
 
-        // 底部轻提示（仅在有状态或错误时展示）
-        if root.footer-text != "" : Text {
-            text: root.footer-text;
-            color: root.footer-error ? #ff9e7d : #94a3b8;
-            font-size: 11.5px;
-            horizontal-alignment: center;
-            wrap: word-wrap;
+        // 固定单行高度底部状态栏 + 跳转日志文件按钮（绝不撑高窗口）
+        Rectangle {
+            height: 36px;
+            border-radius: 11px;
+            background: root.footer-error ? #2d161d : #10182b;
+            border-width: 1px;
+            border-color: root.footer-error ? #ff865d44 : #eef2ff12;
+
+            HorizontalLayout {
+                padding-left: 11px;
+                padding-right: 7px;
+                spacing: 8px;
+                alignment: space-between;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.footer-text;
+                    color: root.footer-error ? #ff9e7d : #94a3b8;
+                    font-size: 11.5px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                Rectangle {
+                    width: 64px;
+                    height: 24px;
+                    y: 6px;
+                    border-radius: 7px;
+                    background: log-ta.has-hover ? #253456 : #1a2542;
+                    border-width: 1px;
+                    border-color: #eef2ff1a;
+
+                    Text {
+                        text: "查看日志";
+                        color: #cbd5e1;
+                        font-size: 11px;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    log-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-log-file(); }
+                    }
+                }
+            }
         }
     }
 }

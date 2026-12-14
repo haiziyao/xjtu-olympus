@@ -37,14 +37,22 @@ impl PrivateDnsServer {
 
     pub async fn run_until_shutdown(
         self,
-        mut shutdown: tokio::sync::watch::Receiver<bool>,
+        shutdown: tokio::sync::watch::Receiver<bool>,
     ) -> Result<(), CharonError> {
         let socket = UdpSocket::bind(self.bind_addr)
             .await
             .map_err(|e| CharonError::Dns(format!("绑定私有 DNS 监听地址 {} 失败: {e}", self.bind_addr)))?;
+        self.run_with_socket(socket, shutdown).await
+    }
 
+    pub async fn run_with_socket(
+        self,
+        socket: UdpSocket,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(), CharonError> {
+        let local_addr = socket.local_addr().unwrap_or(self.bind_addr);
         info!(
-            listen = %self.bind_addr,
+            listen = %local_addr,
             zone = %self.registry.zone(),
             "Charon 私有 Split DNS 服务已启动"
         );

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::config::FERRY_LOOPBACK_IP;
 use crate::error::CharonError;
 use crate::platform::state::{ConfigPhase, DnsPlatformState};
 
@@ -39,6 +40,18 @@ pub fn validate_zone_name(zone: &str) -> Result<(), CharonError> {
         )));
     }
     Ok(())
+}
+
+/// 探测一个 80 端口未被占用的专属回环地址（默认 `127.0.254.1` 起步，冲突自动顺延）
+pub fn pick_available_ferry_ip() -> Ipv4Addr {
+    #[cfg(target_os = "macos")]
+    {
+        macos::pick_available_ferry_ip()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        FERRY_LOOPBACK_IP
+    }
 }
 
 pub fn split_dns_status(zone: &str) -> Result<SplitDnsStatus, CharonError> {
@@ -78,6 +91,7 @@ pub fn install_split_dns(
         phase: ConfigPhase::Applying,
         bypass_services: Vec::new(),
         port80_bridge: false,
+        ferry_ip: FERRY_LOOPBACK_IP.to_string(),
     };
     let _ = state::save_state(&st);
 
@@ -110,10 +124,12 @@ pub fn install_split_dns(
 }
 
 /// 一键开启「校园通道」：局部 Split DNS + 系统代理绕过 + 免端口 80 转发桥
+#[allow(clippy::too_many_arguments)]
 pub fn enable_campus_channel(
     zone: &str,
     dns_ip: Ipv4Addr,
     dns_port: u16,
+    ferry_ip: Ipv4Addr,
     http_target_port: u16,
     bridge_exe: &Path,
     allow_gui_prompt: bool,
@@ -138,6 +154,7 @@ pub fn enable_campus_channel(
         phase: ConfigPhase::Applying,
         bypass_services: Vec::new(),
         port80_bridge: true,
+        ferry_ip: ferry_ip.to_string(),
     };
     let _ = state::save_state(&st);
 
@@ -148,6 +165,7 @@ pub fn enable_campus_channel(
                 zone,
                 dns_ip,
                 dns_port,
+                ferry_ip,
                 http_target_port,
                 bridge_exe,
                 owner_pid,
@@ -157,7 +175,14 @@ pub fn enable_campus_channel(
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (dns_ip, dns_port, http_target_port, bridge_exe, allow_gui_prompt);
+            let _ = (
+                dns_ip,
+                dns_port,
+                ferry_ip,
+                http_target_port,
+                bridge_exe,
+                allow_gui_prompt,
+            );
             Err(CharonError::PlatformDns(
                 "当前操作系统暂未实现一键校园通道安装".into(),
             ))
@@ -188,6 +213,9 @@ pub fn cleanup_split_dns(zone: &str, allow_gui_prompt: bool) -> Result<(), Charo
         .as_ref()
         .map(|s| s.bypass_services.clone())
         .unwrap_or_default();
+    let saved_ferry_ip = saved
+        .as_ref()
+        .and_then(|s| s.ferry_ip.parse::<Ipv4Addr>().ok());
     let had_bridge = saved.as_ref().is_none_or(|s| s.port80_bridge);
 
     if let Some(mut st) = saved {
@@ -200,11 +228,17 @@ pub fn cleanup_split_dns(zone: &str, allow_gui_prompt: bool) -> Result<(), Charo
     let res = {
         #[cfg(target_os = "macos")]
         {
-            macos::cleanup(zone, &saved_services, had_bridge, allow_gui_prompt)
+            macos::cleanup(
+                zone,
+                &saved_services,
+                saved_ferry_ip,
+                had_bridge,
+                allow_gui_prompt,
+            )
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (saved_services, had_bridge, allow_gui_prompt);
+            let _ = (saved_services, saved_ferry_ip, had_bridge, allow_gui_prompt);
             Ok(())
         }
     };
@@ -256,9 +290,14 @@ pub async fn run_internal_port_bridge(
         ));
     }
 
-    let listener = TcpListener::bind(listen)
-        .await
-        .map_err(|e| CharonError::PlatformDns(format!("绑定 {listen} 失败: {e}")))?;
+    let listener = TcpListener::bind(listen).await.map_err(|e| {
+        state::append_log("ERROR", &format!("端口桥接绑定 {listen} 失败: {e}"));
+        CharonError::PlatformDns(format!("绑定 {listen} 失败: {e}"))
+    })?;
+    state::append_log(
+        "INFO",
+        &format!("端口桥接已监听 {listen} -> {target} (owner_pid={owner_pid})"),
+    );
 
     let mut check_tick = tokio::time::interval(Duration::from_millis(500));
     loop {

@@ -1,11 +1,12 @@
 use std::fs;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use crate::config::FERRY_LOOPBACK_IP;
 use crate::error::CharonError;
-use crate::platform::{SplitDnsStatus, validate_zone_name};
+use crate::platform::{SplitDnsStatus, state, validate_zone_name};
 
 pub const SENTINEL: &str = "# Managed by XJTU-Olympus Charon";
 const LAUNCH_AGENT_LABEL: &str = "cn.xjtu-launcher.charon";
@@ -23,12 +24,28 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-pub fn managed_bypass_entries(zone: &str) -> Vec<String> {
-    vec![
-        zone.to_string(),
-        format!("*.{zone}"),
-        FERRY_LOOPBACK_IP.to_string(),
-    ]
+/// 自动探测 `127.0.254.1` ~ `127.0.254.254` 中 80 端口未被占用的专属回环 IP
+pub fn pick_available_ferry_ip() -> Ipv4Addr {
+    for last in 1..=254u8 {
+        let candidate = Ipv4Addr::new(127, 0, 254, last);
+        let addr = SocketAddr::from((candidate, 80));
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(35)).is_err() {
+            return candidate;
+        }
+    }
+    FERRY_LOOPBACK_IP
+}
+
+pub fn managed_bypass_entries(zone: &str, ferry_ip: Option<Ipv4Addr>) -> Vec<String> {
+    let mut list = vec![zone.to_string(), format!("*.{zone}")];
+    if let Some(ip) = ferry_ip {
+        list.push(ip.to_string());
+    }
+    let default_ip = FERRY_LOOPBACK_IP.to_string();
+    if !list.contains(&default_ip) {
+        list.push(default_ip);
+    }
+    list
 }
 
 pub fn list_active_network_services() -> Vec<String> {
@@ -72,8 +89,8 @@ fn get_proxy_bypass_domains(service: &str) -> Vec<String> {
     domains
 }
 
-fn build_add_bypass_commands(zone: &str) -> (Vec<String>, Vec<String>) {
-    let entries = managed_bypass_entries(zone);
+fn build_add_bypass_commands(zone: &str, ferry_ip: Ipv4Addr) -> (Vec<String>, Vec<String>) {
+    let entries = vec![zone.to_string(), format!("*.{zone}"), ferry_ip.to_string()];
     let services = list_active_network_services();
     let mut cmds = Vec::new();
     let mut modified = Vec::new();
@@ -101,8 +118,12 @@ fn build_add_bypass_commands(zone: &str) -> (Vec<String>, Vec<String>) {
     (cmds, modified)
 }
 
-fn build_remove_bypass_commands(zone: &str, saved_services: &[String]) -> Vec<String> {
-    let entries = managed_bypass_entries(zone);
+fn build_remove_bypass_commands(
+    zone: &str,
+    saved_services: &[String],
+    ferry_ip: Option<Ipv4Addr>,
+) -> Vec<String> {
+    let entries = managed_bypass_entries(zone, ferry_ip);
     let mut services = if saved_services.is_empty() {
         list_active_network_services()
     } else {
@@ -140,6 +161,51 @@ fn build_remove_bypass_commands(zone: &str, saved_services: &[String]) -> Vec<St
         }
     }
     cmds
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_enable_shell_script(
+    zone: &str,
+    dns_ip: Ipv4Addr,
+    dns_port: u16,
+    ferry_ip: Ipv4Addr,
+    http_target_port: u16,
+    bridge_exe: &Path,
+    owner_pid: u32,
+    token_path: &Path,
+    bypass_cmds: &[String],
+) -> String {
+    let mut lines = vec![format!(
+        "mkdir -p /etc/resolver && printf '{SENTINEL}\\nnameserver {dns_ip}\\nport {dns_port}\\ntimeout 2\\n' > /etc/resolver/{zone}"
+    )];
+    lines.extend(bypass_cmds.iter().cloned());
+    lines.push(format!("ifconfig lo0 alias {ferry_ip} up"));
+    lines.push("dscacheutil -flushcache".to_string());
+    // 后台进程命令放最后且用换行分隔，绝不出现 `& ;` 的 POSIX 语法错误
+    lines.push(format!(
+        "nohup {} --internal-port-bridge {ferry_ip}:80 127.0.0.1:{http_target_port} {owner_pid} {} </dev/null >/dev/null 2>&1 &",
+        shell_quote(&bridge_exe.to_string_lossy()),
+        shell_quote(&token_path.to_string_lossy()),
+    ));
+    lines.join("\n")
+}
+
+fn build_cleanup_shell_script(
+    zone: &str,
+    has_managed_resolver: bool,
+    bypass_cmds: &[String],
+    remove_alias_ip: Option<Ipv4Addr>,
+) -> String {
+    let mut lines = Vec::new();
+    if has_managed_resolver {
+        lines.push(format!("rm -f /etc/resolver/{zone}"));
+    }
+    lines.extend(bypass_cmds.iter().cloned());
+    if let Some(ip) = remove_alias_ip {
+        lines.push(format!("ifconfig lo0 -alias {ip} 2>/dev/null || true"));
+    }
+    lines.push("dscacheutil -flushcache".to_string());
+    lines.join("\n")
 }
 
 pub fn status(zone: &str) -> Result<SplitDnsStatus, CharonError> {
@@ -188,13 +254,13 @@ pub fn install(
         )));
     }
 
-    let (bypass_cmds, services) = build_add_bypass_commands(zone);
-    let mut parts = vec![format!(
+    let (bypass_cmds, services) = build_add_bypass_commands(zone, FERRY_LOOPBACK_IP);
+    let mut lines = vec![format!(
         "mkdir -p /etc/resolver && printf '{SENTINEL}\\nnameserver {ip}\\nport {port}\\ntimeout 2\\n' > /etc/resolver/{zone}"
     )];
-    parts.extend(bypass_cmds);
-    parts.push("dscacheutil -flushcache".to_string());
-    let script = parts.join(" && ");
+    lines.extend(bypass_cmds);
+    lines.push("dscacheutil -flushcache".to_string());
+    let script = lines.join("\n");
 
     if fs::create_dir_all("/etc/resolver").is_ok() && fs::write(&path, &desired).is_ok() {
         let _ = Command::new("/bin/sh").args(["-c", &script]).status();
@@ -212,12 +278,13 @@ pub fn install(
     )))
 }
 
-/// 一键启用「校园通道」：Split DNS + macOS 系统代理绕过 + 专用回环 127.0.254.1:80 免端口转发
+/// 一键启用「校园通道」：Split DNS + macOS 系统代理绕过 + 专用回环 `<ferry_ip>:80` 免端口转发
 #[allow(clippy::too_many_arguments)]
 pub fn enable_campus_channel(
     zone: &str,
     dns_ip: Ipv4Addr,
     dns_port: u16,
+    ferry_ip: Ipv4Addr,
     http_target_port: u16,
     bridge_exe: &Path,
     owner_pid: u32,
@@ -234,19 +301,24 @@ pub fn enable_campus_channel(
         )));
     }
 
-    let (bypass_cmds, services) = build_add_bypass_commands(zone);
-    let mut cmds = vec![format!(
-        "mkdir -p /etc/resolver && printf '{SENTINEL}\\nnameserver {dns_ip}\\nport {dns_port}\\ntimeout 2\\n' > /etc/resolver/{zone}"
-    )];
-    cmds.extend(bypass_cmds);
-    cmds.push(format!("ifconfig lo0 alias {FERRY_LOOPBACK_IP} up"));
-    cmds.push(format!(
-        "nohup {} --internal-port-bridge {FERRY_LOOPBACK_IP}:80 127.0.0.1:{http_target_port} {owner_pid} {} </dev/null >/dev/null 2>&1 &",
-        shell_quote(&bridge_exe.to_string_lossy()),
-        shell_quote(&token_path.to_string_lossy()),
-    ));
-    cmds.push("dscacheutil -flushcache".to_string());
-    let script = cmds.join(" ; ");
+    let (bypass_cmds, services) = build_add_bypass_commands(zone, ferry_ip);
+    let script = build_enable_shell_script(
+        zone,
+        dns_ip,
+        dns_port,
+        ferry_ip,
+        http_target_port,
+        bridge_exe,
+        owner_pid,
+        token_path,
+        &bypass_cmds,
+    );
+    state::append_log(
+        "INFO",
+        &format!(
+            "准备开启校园通道: zone={zone}, dns={dns_ip}:{dns_port}, ferry={ferry_ip}:80 -> 127.0.0.1:{http_target_port}"
+        ),
+    );
 
     if is_root() {
         let status = Command::new("/bin/sh")
@@ -256,7 +328,9 @@ pub fn enable_campus_channel(
         if status.success() {
             return Ok(services);
         }
-        return Err(CharonError::PlatformDns("校园通道启用脚本返回非零状态".into()));
+        return Err(CharonError::PlatformDns(
+            "校园通道启用脚本返回非零状态".into(),
+        ));
     }
 
     if allow_gui_prompt {
@@ -273,6 +347,7 @@ pub fn enable_campus_channel(
 pub fn cleanup(
     zone: &str,
     saved_services: &[String],
+    saved_ferry_ip: Option<Ipv4Addr>,
     remove_loopback_alias: bool,
     allow_gui_prompt: bool,
 ) -> Result<(), CharonError> {
@@ -297,23 +372,14 @@ pub fn cleanup(
         }
     }
 
-    let bypass_cmds = build_remove_bypass_commands(zone, saved_services);
-    if !has_managed_resolver && bypass_cmds.is_empty() && !remove_loopback_alias {
+    let bypass_cmds = build_remove_bypass_commands(zone, saved_services, saved_ferry_ip);
+    let alias_ip = remove_loopback_alias.then_some(saved_ferry_ip.unwrap_or(FERRY_LOOPBACK_IP));
+    if !has_managed_resolver && bypass_cmds.is_empty() && alias_ip.is_none() {
         return Ok(());
     }
 
-    let mut cmds = Vec::new();
-    if has_managed_resolver {
-        cmds.push(format!("rm -f /etc/resolver/{zone}"));
-    }
-    cmds.extend(bypass_cmds);
-    if remove_loopback_alias {
-        cmds.push(format!(
-            "ifconfig lo0 -alias {FERRY_LOOPBACK_IP} 2>/dev/null || true"
-        ));
-    }
-    cmds.push("dscacheutil -flushcache".to_string());
-    let script = cmds.join(" ; ");
+    let script = build_cleanup_shell_script(zone, has_managed_resolver, &bypass_cmds, alias_ip);
+    state::append_log("INFO", &format!("准备清理校园通道: zone={zone}"));
 
     if is_root() {
         let _ = Command::new("/bin/sh").args(["-c", &script]).status();
@@ -397,10 +463,11 @@ fn is_root() -> bool {
 }
 
 fn run_macos_admin_script(shell_cmd: &str) -> Result<(), CharonError> {
-    let apple_script = format!(
-        "do shell script \"{}\" with administrator privileges",
-        shell_cmd.replace('\\', "\\\\").replace('"', "\\\"")
-    );
+    let escaped = shell_cmd
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    let apple_script = format!("do shell script \"{escaped}\" with administrator privileges");
     let output = Command::new("osascript")
         .arg("-e")
         .arg(&apple_script)
@@ -410,10 +477,62 @@ fn run_macos_admin_script(shell_cmd: &str) -> Result<(), CharonError> {
     if output.status.success() {
         Ok(())
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(CharonError::PlatformDns(format!(
-            "管理员授权未完成或执行失败: {}",
-            stderr.trim()
-        )))
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        state::append_log("ERROR", &format!("macOS 管理员脚本执行失败:\n{stderr}"));
+        if stderr.contains("User canceled") || stderr.contains("(-128)") {
+            return Err(CharonError::PlatformDns("已取消管理员授权".into()));
+        }
+        Err(CharonError::PlatformDns(
+            "系统网络配置失败，请点击下方「查看日志」排查".into(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enable_and_cleanup_scripts_pass_posix_sh_syntax_check() {
+        let bypass = vec![
+            "networksetup -setproxybypassdomains 'Wi-Fi' '127.0.0.1' 'hub.xjtu.cn' '*.hub.xjtu.cn' '127.0.254.1' || true"
+                .to_string(),
+        ];
+        let enable_script = build_enable_shell_script(
+            "hub.xjtu.cn",
+            Ipv4Addr::LOCALHOST,
+            15353,
+            Ipv4Addr::new(127, 0, 254, 1),
+            54321,
+            Path::new("/tmp/charon-gui"),
+            99999,
+            Path::new("/tmp/charon-bridge.alive"),
+            &bypass,
+        );
+        let check_enable = Command::new("/bin/sh")
+            .args(["-n", "-c", &enable_script])
+            .output()
+            .unwrap();
+        assert!(
+            check_enable.status.success(),
+            "enable script syntax error: {}",
+            String::from_utf8_lossy(&check_enable.stderr)
+        );
+
+        let cleanup_script = build_cleanup_shell_script(
+            "hub.xjtu.cn",
+            true,
+            &bypass,
+            Some(Ipv4Addr::new(127, 0, 254, 1)),
+        );
+        let check_cleanup = Command::new("/bin/sh")
+            .args(["-n", "-c", &cleanup_script])
+            .output()
+            .unwrap();
+        assert!(
+            check_cleanup.status.success(),
+            "cleanup script syntax error: {}",
+            String::from_utf8_lossy(&check_cleanup.stderr)
+        );
     }
 }
