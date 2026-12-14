@@ -36,6 +36,7 @@ base64.workspace = true
 rsa.workspace = true
 rand.workspace = true
 regex.workspace = true
+hickory-proto.workspace = true
 slint = { version = "1", optional = true }
 
 [build-dependencies]

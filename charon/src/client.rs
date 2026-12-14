@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use proto::{Protocol, RequestAdvice, RouteResponse, ServiceInstance};
-use reqwest::Client;
+use proto::{CatalogResponse, Protocol, RequestAdvice, RouteResponse, ServiceInstance};
+use reqwest::{Client, StatusCode, header};
 use tokio::sync::RwLock;
 use tracing::{debug, warn};
 use url::Url;
@@ -20,22 +20,32 @@ use crate::transport::{CharonRequest, CharonResponse};
 pub struct CharonClient {
     config: CharonConfig,
     http: Client,
+    direct_http: Client,
     cache: RouterCache,
     webvpn_cookie: Arc<RwLock<Option<String>>>,
 }
 
 impl CharonClient {
     pub fn new(config: CharonConfig) -> Result<Self, CharonError> {
+        let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
         let http = Client::builder()
             .cookie_store(true)
             .connect_timeout(Duration::from_secs(5))
-            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .user_agent(ua)
+            .build()?;
+
+        // 校内直连客户端显式禁用系统代理（防止 Clash/Surge 劫持 10.x.x.x 内网直连）
+        let direct_http = Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(5))
+            .user_agent(ua)
             .build()?;
 
         let cache = RouterCache::new(config.route_cache_ttl, config.direct_fail_cooldown);
         Ok(Self {
             config,
             http,
+            direct_http,
             cache,
             webvpn_cookie: Arc::new(RwLock::new(None)),
         })
@@ -164,7 +174,7 @@ impl CharonClient {
                     "尝试校内直连"
                 );
                 match send_direct(
-                    &self.http,
+                    &self.direct_http,
                     &target,
                     &req,
                     self.config.direct_timeout,
@@ -201,6 +211,100 @@ impl CharonClient {
         .await
     }
 
+    /// 拉取指定分组的完整只读目录快照（供私有 DNS 与 Host 路由同步，支持 ETag/304）
+    pub async fn fetch_catalog(
+        &self,
+        if_none_match: Option<&str>,
+    ) -> Result<Option<(CatalogResponse, Option<String>)>, CharonError> {
+        let mut url = Url::parse(&format!(
+            "{}{}",
+            self.config.atlas_url.trim_end_matches('/'),
+            proto::PATH_CATALOG
+        ))
+        .map_err(|e| CharonError::InvalidUrl(e.to_string()))?;
+
+        url.query_pairs_mut()
+            .append_pair("group", &self.config.group);
+
+        let mut req = self.http.get(url.clone()).timeout(Duration::from_secs(5));
+        if let Some(etag) = if_none_match {
+            req = req.header(header::IF_NONE_MATCH, etag);
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| CharonError::AtlasQuery(format!("{url}: {e}")))?;
+
+        if resp.status() == StatusCode::NOT_MODIFIED {
+            return Ok(None);
+        }
+
+        let resp = resp
+            .error_for_status()
+            .map_err(|e| CharonError::AtlasQuery(format!("{url}: {e}")))?;
+
+        let etag = resp
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+
+        let catalog = resp
+            .json::<CatalogResponse>()
+            .await
+            .map_err(|e| CharonError::AtlasQuery(format!("解析目录快照失败: {e}")))?;
+
+        Ok(Some((catalog, etag)))
+    }
+
+    /// 针对单个已知实例执行自动路由（校内短超时直连，失败触发冷却并降级 WebVPN）
+    pub async fn request_auto_instance(
+        &self,
+        instance: &ServiceInstance,
+        advice: RequestAdvice,
+        req: CharonRequest,
+    ) -> Result<CharonResponse, CharonError> {
+        let target = Self::instance_url(instance, &req.path);
+        let try_direct =
+            advice == RequestAdvice::Direct && !self.cache.is_direct_cooled_down().await;
+
+        if try_direct {
+            match send_direct(
+                &self.direct_http,
+                &target,
+                &req,
+                self.config.direct_timeout,
+                Some(instance.node_id.clone()),
+            )
+            .await
+            {
+                Ok(resp) => return Ok(resp),
+                Err(err) => {
+                    warn!(
+                        node_id = %instance.node_id,
+                        target = %target,
+                        error = %err,
+                        "节点直连失败，触发冷却并降级 WebVPN"
+                    );
+                    self.cache.trigger_direct_cooldown().await;
+                }
+            }
+        }
+
+        let cookie = self.webvpn_cookie.read().await.clone();
+        send_via_webvpn(
+            &self.http,
+            &self.config.webvpn_origin,
+            cookie.as_deref(),
+            &target,
+            &req,
+            self.config.webvpn_timeout,
+            Some(instance.node_id.clone()),
+        )
+        .await
+    }
+
     /// 显式直连模式（绝不走 WebVPN）
     pub async fn request_direct(
         &self,
@@ -208,7 +312,14 @@ impl CharonClient {
         req: CharonRequest,
     ) -> Result<CharonResponse, CharonError> {
         let full_url = join_base_and_path(url, &req.path)?;
-        send_direct(&self.http, &full_url, &req, self.config.webvpn_timeout, None).await
+        send_direct(
+            &self.direct_http,
+            &full_url,
+            &req,
+            self.config.webvpn_timeout,
+            None,
+        )
+        .await
     }
 
     /// 显式 WebVPN 模式（自动改写 URL 并携带 WebVPN Cookie）

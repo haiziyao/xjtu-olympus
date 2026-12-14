@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use proto::{HeartbeatRequest, LocalService, NodeSummary, ServiceInstance,};
+use proto::{CatalogNode, HeartbeatRequest, LocalService, NodeSummary, ServiceInstance};
 use tokio::sync::RwLock;
 
 
@@ -25,6 +26,7 @@ pub type NodeKey = (String,String);
 pub struct ServiceRegistry {
     // Key = (group, node_id)
     map: Arc<RwLock<HashMap<NodeKey, NodeRecord>>>,
+    revision: Arc<AtomicU64>,
     ttl: Duration,
 }
 
@@ -32,14 +34,23 @@ impl ServiceRegistry {
     pub fn new(ttl: Duration) -> Self {
         Self {
             map: Arc::new(RwLock::new(HashMap::new())),
+            revision: Arc::new(AtomicU64::new(1)),
             ttl,
         }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Relaxed)
     }
 
     // get the hermess's request
     pub async fn upsert_heartbeat(&self,req:HeartbeatRequest){
         let mut map = self.map.write().await;
         let key: NodeKey = (req.group.clone(),req.node_id.clone());
+
+        let changed = map.get(&key).is_none_or(|prev| {
+            prev.campus_ip != req.campus_ip || prev.services != req.services
+        });
 
         let record = NodeRecord {
             group: req.group,
@@ -50,11 +61,18 @@ impl ServiceRegistry {
         };
 
         map.insert(key, record);
+        if changed {
+            self.revision.fetch_add(1, Ordering::Relaxed);
+        }
     }
     
     // logout the hermess
     pub async fn deregister(&self,key : &NodeKey) -> bool{
-        self.map.write().await.remove(key).is_some()
+        let removed = self.map.write().await.remove(key).is_some();
+        if removed {
+            self.revision.fetch_add(1, Ordering::Relaxed);
+        }
+        removed
     } 
 
     // others want to get the instances of the service, we give out
@@ -101,12 +119,34 @@ impl ServiceRegistry {
         nodes
     }
 
+    /// 返回指定分组的只读目录快照（供 Charon 同步私有 DNS 与路由表）
+    pub async fn catalog(&self, group: &str) -> (u64, Vec<CatalogNode>) {
+        let map = self.map.read().await;
+        let rev = self.revision();
+        let mut nodes: Vec<CatalogNode> = map
+            .values()
+            .filter(|node| node.group == group && node.last_seen.elapsed() <= self.ttl)
+            .map(|node| CatalogNode {
+                node_id: node.node_id.clone(),
+                campus_ip: node.campus_ip.clone(),
+                services: node.services.clone(),
+            })
+            .collect();
+        drop(map);
+        nodes.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        (rev, nodes)
+    }
+
     // self clean the dead node
     pub async fn evict_expired(&self) -> usize {
         let mut map = self.map.write().await;
         let num  = map.len();
         map.retain(|_,node|node.last_seen.elapsed() <= self.ttl);
-        num - map.len()     
+        let evicted = num - map.len();
+        if evicted > 0 {
+            self.revision.fetch_add(1, Ordering::Relaxed);
+        }
+        evicted
     }
 
 }

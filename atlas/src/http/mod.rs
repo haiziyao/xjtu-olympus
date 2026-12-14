@@ -58,7 +58,9 @@ pub fn build_router(state: AppState) -> Router {
             web::require_basic_auth,
         ));
 
-    let public = Router::new().route(proto::PATH_ROUTE, get(handlers::handle_route));
+    let public = Router::new()
+        .route(proto::PATH_ROUTE, get(handlers::handle_route))
+        .route(proto::PATH_CATALOG, get(handlers::handle_catalog));
 
     public.merge(protected_api).merge(web_ui).with_state(state)
 }

@@ -6,6 +6,7 @@ pub const PATH_HEARTBEAT: &str = "/api/v1/heartbeat";
 pub const PATH_DEREGISTER: &str = "/api/v1/deregister";
 pub const PATH_ROUTE: &str = "/api/v1/route";
 pub const PATH_NODES: &str = "/api/v1/nodes";
+pub const PATH_CATALOG: &str = "/api/v1/catalog";
 
 /// 服务注册 / 注销 / 运维接口识别与过滤请求头
 pub const HEADER_ATLAS_SECRET: &str = "X-XJTU-Atlas-Secret";
@@ -136,6 +137,26 @@ pub struct NodeSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodesResponse {
     pub nodes: Vec<NodeSummary>,
+}
+
+/// 面向客户端 DNS/路由同步的只读节点条目（GET /api/v1/catalog）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogNode {
+    pub node_id: String,
+    pub campus_ip: String,
+    pub services: Vec<LocalService>,
+}
+
+/// 面向客户端的分组目录快照响应（GET /api/v1/catalog?group=...）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogResponse {
+    #[serde(default = "default_group")]
+    pub group: String,
+    pub revision: u64,
+    pub client_ip: String,
+    pub request_advice: RequestAdvice,
+    pub ttl: u64,
+    pub nodes: Vec<CatalogNode>,
 }
 
 #[cfg(test)]

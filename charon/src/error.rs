@@ -32,6 +32,12 @@ pub enum CharonError {
     #[error("WebVPN 请求失败: {0}")]
     WebVpnFailed(String),
 
+    #[error("私有 DNS 错误: {0}")]
+    Dns(String),
+
+    #[error("系统 Split DNS 配置错误: {0}")]
+    PlatformDns(String),
+
     #[error("HTTP 请求错误: {0}")]
     Http(#[from] reqwest::Error),
 }

@@ -1,46 +1,128 @@
 use axum::{
     Router,
     body::{Body, to_bytes},
-    extract::{Path, Request, State},
-    http::{HeaderName, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
+    extract::{Request, State},
+    http::{HeaderName, HeaderValue, StatusCode, header},
+    response::{Html, IntoResponse, Response},
 };
+use proto::RequestAdvice;
 
 use crate::client::CharonClient;
-use crate::transport::CharonRequest;
+use crate::dns::{DynamicDnsRegistry, HostTarget};
+use crate::error::CharonError;
+use crate::transport::{CharonRequest, CharonResponse};
 
-/// 构建无界面本地反向摆渡路由：`http://<listen>/<service>/<path>`
+#[derive(Clone)]
+struct FerryState {
+    client: CharonClient,
+    registry: Option<DynamicDnsRegistry>,
+}
+
+/// 兼容旧接口：仅启用 `/<service>/<path>` 路径前缀式代理
 pub fn build_proxy_router(client: CharonClient) -> Router {
     Router::new()
-        .route("/{service}", axum::routing::any(proxy_root))
-        .route("/{service}/{*rest}", axum::routing::any(proxy_path))
-        .with_state(client)
+        .fallback(handle_ferry_request)
+        .with_state(FerryState {
+            client,
+            registry: None,
+        })
 }
 
-async fn proxy_root(
-    State(client): State<CharonClient>,
-    Path(service): Path<String>,
-    req: Request,
-) -> Response {
-    forward_to_service(client, service, String::new(), req).await
+/// Layer 2 完整透明路由：同时支持按 Host 私有域名转发（如 `orangepi-1.hub.xjtu.cn` / `community-api.hub.xjtu.cn`）
+/// 以及回环路径前缀转发（`http://127.0.0.1:8080/<service>/<path>`）
+pub fn build_ferry_router(client: CharonClient, registry: DynamicDnsRegistry) -> Router {
+    Router::new()
+        .fallback(handle_ferry_request)
+        .with_state(FerryState {
+            client,
+            registry: Some(registry),
+        })
 }
 
-async fn proxy_path(
-    State(client): State<CharonClient>,
-    Path((service, rest)): Path<(String, String)>,
-    req: Request,
-) -> Response {
-    forward_to_service(client, service, rest, req).await
+async fn handle_ferry_request(State(state): State<FerryState>, req: Request) -> Response {
+    let raw_host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let (host_name, host_port) = split_host_port(&raw_host);
+
+    // 1. 优先按 Host 头匹配私有域名（Layer 2 透明路由）
+    if let Some(reg) = &state.registry
+        && let Some(target) = reg.resolve_host(&host_name, host_port).await
+    {
+        return match target {
+            HostTarget::Apex => render_apex_portal(reg, host_port).await,
+            HostTarget::Service { service_name } => {
+                let (charon_req, err) = extract_charon_request(req, None).await;
+                if let Some(e) = err {
+                    return e;
+                }
+                match state.client.request_auto(&service_name, charon_req).await {
+                    Ok(resp) => to_axum_response(resp),
+                    Err(err) => to_error_response(err),
+                }
+            }
+            HostTarget::Node { instance, .. } => {
+                let (charon_req, err) = extract_charon_request(req, None).await;
+                if let Some(e) = err {
+                    return e;
+                }
+                let advice = reg
+                    .snapshot()
+                    .await
+                    .map(|s| s.request_advice)
+                    .unwrap_or(RequestAdvice::Proxy);
+                match state
+                    .client
+                    .request_auto_instance(&instance, advice, charon_req)
+                    .await
+                {
+                    Ok(resp) => to_axum_response(resp),
+                    Err(err) => to_error_response(err),
+                }
+            }
+        };
+    }
+
+    // 2. 兜底路径前缀模式：http://127.0.0.1:8080/<service>/<rest>
+    let uri_path = req.uri().path().trim_start_matches('/').to_string();
+    let Some((service, rest)) = uri_path
+        .split_once('/')
+        .map(|(s, r)| (s.to_string(), r.to_string()))
+        .or_else(|| (!uri_path.is_empty()).then_some((uri_path.clone(), String::new())))
+    else {
+        if let Some(reg) = &state.registry {
+            return render_apex_portal(reg, host_port).await;
+        }
+        return (
+            StatusCode::OK,
+            "Charon ferry proxy is running. Use /<service>/<path> or private DNS domains.",
+        )
+            .into_response();
+    };
+
+    let (charon_req, err) = extract_charon_request(req, Some(rest)).await;
+    if let Some(e) = err {
+        return e;
+    }
+
+    match state.client.request_auto(&service, charon_req).await {
+        Ok(resp) => to_axum_response(resp),
+        Err(err) => to_error_response(err),
+    }
 }
 
-async fn forward_to_service(
-    client: CharonClient,
-    service: String,
-    rest: String,
+async fn extract_charon_request(
     req: Request,
-) -> Response {
+    override_rest: Option<String>,
+) -> (CharonRequest, Option<Response>) {
     let (parts, body) = req.into_parts();
-    let mut path = format!("/{rest}");
+    let mut path = match override_rest {
+        Some(rest) => format!("/{rest}"),
+        None => parts.uri.path().to_string(),
+    };
     if let Some(q) = parts.uri.query() {
         path.push('?');
         path.push_str(q);
@@ -49,7 +131,10 @@ async fn forward_to_service(
     let body_bytes = match to_bytes(body, 16 * 1024 * 1024).await {
         Ok(b) => b.to_vec(),
         Err(err) => {
-            return (StatusCode::BAD_REQUEST, format!("读取请求体失败: {err}")).into_response();
+            return (
+                CharonRequest::get("/"),
+                Some((StatusCode::BAD_REQUEST, format!("读取请求体失败: {err}")).into_response()),
+            );
         }
     };
 
@@ -70,36 +155,102 @@ async fn forward_to_service(
         charon_req = charon_req.with_body(body_bytes);
     }
 
-    match client.request_auto(&service, charon_req).await {
-        Ok(resp) => {
-            let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::BAD_GATEWAY);
-            let mut builder = Response::builder().status(status);
-            if let Ok(ch) = HeaderValue::from_str(&resp.channel.to_string()) {
-                builder = builder.header("x-charon-channel", ch);
-            }
-            if let Some(node) = &resp.node_id
-                && let Ok(val) = HeaderValue::from_str(node)
-            {
-                builder = builder.header("x-charon-node", val);
-            }
-            for (k, v) in resp.headers {
-                if k.eq_ignore_ascii_case("transfer-encoding")
-                    || k.eq_ignore_ascii_case("content-length")
-                    || k.eq_ignore_ascii_case("connection")
-                {
-                    continue;
-                }
-                if let (Ok(name), Ok(val)) = (
-                    HeaderName::from_bytes(k.as_bytes()),
-                    HeaderValue::from_str(&v),
-                ) {
-                    builder = builder.header(name, val);
-                }
-            }
-            builder
-                .body(Body::from(resp.body))
-                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
-        }
-        Err(err) => (StatusCode::BAD_GATEWAY, format!("charon 转发失败: {err}")).into_response(),
+    (charon_req, None)
+}
+
+fn to_axum_response(resp: CharonResponse) -> Response {
+    let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut builder = Response::builder().status(status);
+    if let Ok(ch) = HeaderValue::from_str(&resp.channel.to_string()) {
+        builder = builder.header("x-charon-channel", ch);
     }
+    if let Some(node) = &resp.node_id
+        && let Ok(val) = HeaderValue::from_str(node)
+    {
+        builder = builder.header("x-charon-node", val);
+    }
+    if let Ok(target) = HeaderValue::from_str(&resp.target_url) {
+        builder = builder.header("x-charon-target", target);
+    }
+    for (k, v) in resp.headers {
+        if k.eq_ignore_ascii_case("transfer-encoding")
+            || k.eq_ignore_ascii_case("content-length")
+            || k.eq_ignore_ascii_case("connection")
+        {
+            continue;
+        }
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(&v),
+        ) {
+            builder = builder.header(name, val);
+        }
+    }
+    builder
+        .body(Body::from(resp.body))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn to_error_response(err: CharonError) -> Response {
+    match err {
+        CharonError::WebVpnAuthRequired => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Charon: 当前处于校外 WebVPN 模式且尚未登录，请先在 Charon GUI 登录西交账号后重试。",
+        )
+            .into_response(),
+        other => (StatusCode::BAD_GATEWAY, format!("Charon 转发失败: {other}")).into_response(),
+    }
+}
+
+async fn render_apex_portal(reg: &DynamicDnsRegistry, port: Option<u16>) -> Response {
+    let zone = reg.zone();
+    let port_suffix = match port {
+        Some(80) | None => String::new(),
+        Some(p) => format!(":{p}"),
+    };
+
+    let rows = match reg.snapshot().await {
+        Some(snap) => {
+            let mut items = String::new();
+            for n in &snap.nodes {
+                let node_host = format!("{}.{zone}{port_suffix}", n.node_id);
+                items.push_str(&format!(
+                    "<li><strong>{}</strong> ({}) → <a href=\"http://{node_host}/health\">http://{node_host}/health</a></li>",
+                    n.node_id, n.campus_ip
+                ));
+                for s in &n.services {
+                    if s.healthy {
+                        let svc_host = format!("{}.{zone}{port_suffix}", s.service_name);
+                        items.push_str(&format!(
+                            "<li style=\"margin-left:18px;color:#94a3b8\">服务 <code>{}</code> ({}:{}) → <a href=\"http://{svc_host}/health\">http://{svc_host}/health</a></li>",
+                            s.service_name, s.protocol, s.port
+                        ));
+                    }
+                }
+            }
+            format!(
+                "<p>分组：<code>{}</code> · 出口 IP：<code>{}</code> · 当前模式：<code>{:?}</code></p><ul>{items}</ul>",
+                snap.group, snap.client_ip, snap.request_advice
+            )
+        }
+        None => "<p>尚未从 Atlas 同步到任何活跃节点。</p>".to_string(),
+    };
+
+    Html(format!(
+        r#"<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>Charon · {zone}</title>
+<style>body{{margin:0;padding:32px;background:#0b1120;color:#eef2ff;font-family:-apple-system,sans-serif;line-height:1.7}}
+a{{color:#48d9cd}}code{{background:#141d35;padding:2px 6px;border-radius:6px;color:#ffce5d}}</style></head>
+<body><h1>Charon · 私有域名摆渡入口 ({zone})</h1>{rows}</body></html>"#
+    ))
+    .into_response()
+}
+
+fn split_host_port(host_header: &str) -> (String, Option<u16>) {
+    let trimmed = host_header.trim();
+    if let Some((h, p)) = trimmed.rsplit_once(':')
+        && let Ok(port) = p.parse::<u16>()
+    {
+        return (h.to_ascii_lowercase(), Some(port));
+    }
+    (trimmed.to_ascii_lowercase(), None)
 }

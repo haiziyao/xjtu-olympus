@@ -36,3 +36,4 @@ base64 = "0.22"
 rsa = "0.9"
 rand = "0.8"
 regex = "1"
+hickory-proto = { version = "0.25", default-features = false }

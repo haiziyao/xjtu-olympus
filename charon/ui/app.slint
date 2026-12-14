@@ -1,4 +1,4 @@
-import { LineEdit, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { LineEdit, VerticalBox } from "std-widgets.slint";
 
 component PrimaryButton inherits Rectangle {
     in property <string> label;
@@ -6,7 +6,7 @@ component PrimaryButton inherits Rectangle {
     in property <bool> accent: true;
     callback clicked();
 
-    height: 40px;
+    height: 38px;
     border-radius: 10px;
     background: !enabled ? #24304d :
         (accent ?
@@ -18,7 +18,7 @@ component PrimaryButton inherits Rectangle {
     Text {
         text: root.label;
         color: !root.enabled ? #8896b3 : (root.accent ? #0b1120 : #eef2ff);
-        font-size: 13.5px;
+        font-size: 13px;
         font-weight: 650;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -32,43 +32,47 @@ component PrimaryButton inherits Rectangle {
 }
 
 export component CharonWindow inherits Window {
-    title: "Charon · XJTU 校园摆渡";
-    width: 436px;
-    height: 590px;
+    title: "Charon · XJTU 私有域名与校园摆渡";
+    width: 452px;
+    height: 670px;
     background: #0b1120;
 
     in-out property <string> username: "";
     in-out property <string> password: "";
     in-out property <string> group: "prod";
+    in-out property <string> dns-zone: "hub.xjtu.cn";
     in-out property <string> service-name: "community-api";
 
     in-out property <bool> logged-in: false;
     in-out property <string> logged-in-user: "";
     in-out property <bool> busy: false;
-    in-out property <string> status-text: "输入西交 NetID 与密码登录 WebVPN，即可校外无感摆渡访问香橙派";
+    in-out property <string> status-text: "1) 登录西交 WebVPN  2) 开启私有 DNS 与摆渡服务，即可直接访问 orangepi-1.hub.xjtu.cn:8080";
     in-out property <bool> status-error: false;
 
+    in-out property <bool> split-dns-installed: false;
+    in-out property <bool> ferry-running: false;
+    in-out property <string> ferry-addr: "127.0.0.1:8080";
+    in-out property <string> synced-summary: "正在连接 Atlas 同步节点...";
     in-out property <string> probe-result: "尚未测试";
-    in-out property <bool> proxy-running: false;
-    in-out property <string> proxy-addr: "127.0.0.1:10800";
 
     callback submit-login();
+    callback toggle-ferry();
+    callback toggle-split-dns();
     callback test-campus();
-    callback toggle-proxy();
 
     VerticalBox {
-        padding: 22px;
-        spacing: 14px;
+        padding: 20px;
+        spacing: 12px;
 
-        // 顶部品牌区（Night Edition Charon 图标）
+        // 顶部品牌区
         HorizontalLayout {
             spacing: 14px;
             alignment: start;
 
             Image {
                 source: @image-url("../../assets/icons/charon.svg");
-                width: 52px;
-                height: 52px;
+                width: 50px;
+                height: 50px;
             }
 
             VerticalLayout {
@@ -110,9 +114,9 @@ export component CharonWindow inherits Window {
                 }
 
                 Text {
-                    text: "XJTU Olympus · 校内直连 / WebVPN 无感摆渡";
+                    text: "Layer 1 私有 Split DNS (*." + root.dns-zone + ")  +  Layer 2 无感路由摆渡";
                     color: #94a3b8;
-                    font-size: 12px;
+                    font-size: 11.5px;
                 }
             }
         }
@@ -120,50 +124,38 @@ export component CharonWindow inherits Window {
         // 卡片 1：西交统一身份登录
         Rectangle {
             background: #141d35;
-            border-radius: 16px;
+            border-radius: 15px;
             border-width: 1px;
             border-color: #eef2ff1a;
 
             VerticalBox {
-                padding: 16px;
-                spacing: 10px;
+                padding: 15px;
+                spacing: 9px;
 
                 Text {
-                    text: "西交统一身份认证（CAS → WebVPN）";
+                    text: "1. 西交统一身份认证（CAS → WebVPN）";
                     color: #eef2ff;
-                    font-size: 13.5px;
+                    font-size: 13px;
                     font-weight: 650;
                 }
 
-                VerticalLayout {
-                    spacing: 5px;
-                    Text {
-                        text: "NetID / 学号";
-                        color: #94a3b8;
-                        font-size: 11.5px;
-                    }
+                HorizontalLayout {
+                    spacing: 8px;
                     LineEdit {
+                        horizontal-stretch: 1;
                         text <=> root.username;
-                        placeholder-text: "请输入西交 NetID 或学号";
+                        placeholder-text: "NetID / 学号";
                         enabled: !root.busy;
-                        height: 36px;
+                        height: 35px;
                         accepted => { root.submit-login(); }
                     }
-                }
-
-                VerticalLayout {
-                    spacing: 5px;
-                    Text {
-                        text: "统一身份密码";
-                        color: #94a3b8;
-                        font-size: 11.5px;
-                    }
                     LineEdit {
+                        horizontal-stretch: 1;
                         text <=> root.password;
-                        placeholder-text: "请输入密码（仅用于本机直连交大 CAS）";
+                        placeholder-text: "统一身份密码";
                         input-type: InputType.password;
                         enabled: !root.busy;
-                        height: 36px;
+                        height: 35px;
                         accepted => { root.submit-login(); }
                     }
                 }
@@ -174,68 +166,51 @@ export component CharonWindow inherits Window {
                     accent: true;
                     clicked => { root.submit-login(); }
                 }
-
-                Rectangle {
-                    border-radius: 9px;
-                    background: root.status-error ? #3b1c24 : #0e162a;
-                    border-width: 1px;
-                    border-color: root.status-error ? #ff865d66 : #eef2ff14;
-
-                    HorizontalLayout {
-                        padding: 10px;
-                        Text {
-                            text: root.status-text;
-                            color: root.status-error ? #ff9e7d : #cbd5e1;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
             }
         }
 
-        // 卡片 2：香橙派连通性测试 & 本地摆渡代理
+        // 卡片 2：Layer 1 私有 Split DNS + Layer 2 Host 路由转发
         Rectangle {
             background: #141d35;
-            border-radius: 16px;
+            border-radius: 15px;
             border-width: 1px;
             border-color: #eef2ff1a;
 
             VerticalBox {
-                padding: 16px;
+                padding: 15px;
                 spacing: 10px;
 
                 HorizontalLayout {
                     alignment: space-between;
                     Text {
-                        text: "校内服务摆渡与验证";
+                        text: "2. 私有 DNS 分流 & 本地摆渡转发";
                         color: #eef2ff;
-                        font-size: 13.5px;
+                        font-size: 13px;
                         font-weight: 650;
                     }
                     Text {
-                        text: "Atlas · " + root.group + "/" + root.service-name;
-                        color: #ffce5d;
+                        text: root.split-dns-installed ? "Split DNS 已接管" : "Split DNS 未开启";
+                        color: root.split-dns-installed ? #48d9cd : #ffce5d;
                         font-size: 11.5px;
                         vertical-alignment: center;
                     }
                 }
 
                 HorizontalLayout {
-                    spacing: 10px;
+                    spacing: 8px;
                     PrimaryButton {
                         horizontal-stretch: 1;
-                        label: "测试访问香橙派 (/health)";
+                        label: root.split-dns-installed ? "关闭并清理 Split DNS" : "开启 Split DNS (" + root.dns-zone + ")";
                         enabled: !root.busy;
                         accent: false;
-                        clicked => { root.test-campus(); }
+                        clicked => { root.toggle-split-dns(); }
                     }
                     PrimaryButton {
                         horizontal-stretch: 1;
-                        label: root.proxy-running ? "停止本地代理" : "启动本地代理";
+                        label: root.ferry-running ? "停止两层服务" : "启动两层服务";
                         enabled: !root.busy;
                         accent: false;
-                        clicked => { root.toggle-proxy(); }
+                        clicked => { root.toggle-ferry(); }
                     }
                 }
 
@@ -249,16 +224,60 @@ export component CharonWindow inherits Window {
                         padding: 10px;
                         spacing: 4px;
                         Text {
+                            text: root.synced-summary;
+                            color: #ffce5d;
+                            font-size: 11.5px;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: root.ferry-running
+                                ? "已就绪：访问 http://orangepi-1." + root.dns-zone + ":8080/health"
+                                : "本地两层服务未启动（DNS :15353 + Host 转发 " + root.ferry-addr + "）";
+                            color: #94a3b8;
+                            font-size: 11.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 卡片 3：一键验收与状态反馈
+        Rectangle {
+            background: #141d35;
+            border-radius: 15px;
+            border-width: 1px;
+            border-color: #eef2ff1a;
+
+            VerticalBox {
+                padding: 15px;
+                spacing: 9px;
+
+                PrimaryButton {
+                    label: "测试访问香橙派 (orangepi-1 / community-api)";
+                    enabled: !root.busy;
+                    accent: false;
+                    clicked => { root.test-campus(); }
+                }
+
+                Rectangle {
+                    border-radius: 9px;
+                    background: root.status-error ? #3b1c24 : #0e162a;
+                    border-width: 1px;
+                    border-color: root.status-error ? #ff865d66 : #eef2ff14;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 4px;
+                        Text {
                             text: "连通实测：" + root.probe-result;
                             color: #48d9cd;
                             font-size: 12px;
                             wrap: word-wrap;
                         }
                         Text {
-                            text: root.proxy-running
-                                ? "本地摆渡运行中：http://" + root.proxy-addr + "/" + root.service-name + "/health"
-                                : "本地摆渡未启动（默认监听 " + root.proxy-addr + "）";
-                            color: #94a3b8;
+                            text: root.status-text;
+                            color: root.status-error ? #ff9e7d : #cbd5e1;
                             font-size: 11.5px;
                             wrap: word-wrap;
                         }

@@ -1,9 +1,11 @@
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use charon::{
-    CharonClient, CharonConfig, CharonRequest, DEFAULT_ATLAS_URL, DEFAULT_WEBVPN_ORIGIN,
-    build_proxy_router, decode_webvpn_url, encode_webvpn_url,
+    AtlasSyncer, CharonClient, CharonConfig, CharonRequest, DEFAULT_ATLAS_URL, DEFAULT_DNS_PORT,
+    DEFAULT_DNS_ZONE, DEFAULT_HTTP_PORT, DEFAULT_WEBVPN_ORIGIN, DynamicDnsRegistry,
+    PrivateDnsServer, build_ferry_router, decode_webvpn_url, encode_webvpn_url, platform,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use proto::Protocol;
@@ -23,16 +25,20 @@ const BANNER: &str = r#"
 #[command(
     name = "charon",
     version,
-    about = "XJTU Olympus smart campus/WebVPN ferry client & headless proxy"
+    about = "XJTU Olympus two-layer private Split DNS & smart campus/WebVPN ferry"
 )]
 struct Cli {
     /// Atlas 控制面地址
     #[arg(long, default_value = DEFAULT_ATLAS_URL, global = true)]
     atlas: String,
 
-    /// 服务分组名（默认 "test"，生产香橙派为 "prod"）
-    #[arg(short, long, default_value = proto::DEFAULT_GROUP, global = true)]
+    /// 服务分组名（默认 "prod" 对齐线上香橙派，调试可传 "test"）
+    #[arg(short, long, default_value = "prod", global = true)]
     group: String,
+
+    /// 私有 DNS 命名空间（默认 "hub.xjtu.cn"，开发可改为 "hub.olympus.test"）
+    #[arg(long, default_value = DEFAULT_DNS_ZONE, global = true)]
+    zone: String,
 
     /// 交大 WebVPN 网关地址
     #[arg(long, default_value = DEFAULT_WEBVPN_ORIGIN, global = true)]
@@ -52,6 +58,20 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// 启动完整两层服务：Layer 1 私有 DNS (UDP) + Layer 2 按 Host 透明摆渡路由 (HTTP)
+    Daemon {
+        /// 本地私有 DNS UDP 端口
+        #[arg(long, default_value_t = DEFAULT_DNS_PORT)]
+        dns_port: u16,
+        /// 本地 Host 摆渡 HTTP 监听地址（默认 127.0.0.1:8080，与香橙派端口对齐）
+        #[arg(short, long, default_value_t = format!("127.0.0.1:{DEFAULT_HTTP_PORT}"))]
+        listen: String,
+    },
+    /// 管理系统局部 Split DNS 配置（仅接管指定私有后缀，绝不碰全局 DNS）
+    Dns {
+        #[command(subcommand)]
+        action: DnsAction,
+    },
     /// 查询 Atlas 路由建议、可用实例及对应的 WebVPN 映射地址
     Route {
         /// 服务逻辑名，如 community-api
@@ -76,12 +96,19 @@ enum Command {
         #[arg(short, long, value_enum, default_value_t = RequestMode::Auto)]
         mode: RequestMode,
     },
-    /// 启动无界面本地反向摆渡服务：http://<listen>/<service>/<path>
-    Proxy {
-        /// 本地监听地址
-        #[arg(short, long, default_value = "127.0.0.1:10800")]
-        listen: String,
+}
+
+#[derive(Subcommand, Debug)]
+enum DnsAction {
+    /// 查看当前系统 Split DNS 状态
+    Status,
+    /// 安装仅接管私有后缀的局部 Split DNS 规则（macOS: /etc/resolver/<zone>）
+    Install {
+        #[arg(long, default_value_t = DEFAULT_DNS_PORT)]
+        port: u16,
     },
+    /// 清理 Charon 托管的局部 Split DNS 规则（幂等安全）
+    Cleanup,
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy)]
@@ -91,12 +118,14 @@ enum RequestMode {
     Webvpn,
 }
 
-fn print_banner(listen: &str, atlas: &str, group: &str) {
+fn print_banner(zone: &str, dns_port: u16, listen: &str, atlas: &str, group: &str) {
     println!(
         "\x1b[35m{BANNER}\x1b[0m :: XJTU Olympus ::  \x1b[36m(charon v{})\x1b[0m",
         env!("CARGO_PKG_VERSION")
     );
-    println!("  Proxy: http://{listen}/<service>/<path>  |  Atlas: {atlas}  |  Group: {group}\n");
+    println!("  Layer 1 Private DNS : udp://127.0.0.1:{dns_port}  (*.{zone})");
+    println!("  Layer 2 Host Ferry  : http://{listen}  (e.g. http://orangepi-1.{zone}:8080/health)");
+    println!("  Atlas Control Plane : {atlas}  (group: {group})\n");
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -111,11 +140,12 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let mut cfg = CharonConfig::default()
         .with_atlas_url(&cli.atlas)
-        .with_group(&cli.group);
+        .with_group(&cli.group)
+        .with_dns_zone(&cli.zone);
     cfg.webvpn_origin = cli.webvpn.trim().trim_end_matches('/').to_string();
     cfg.direct_timeout = Duration::from_millis(cli.direct_timeout_ms);
 
-    let client = CharonClient::new(cfg)?;
+    let client = CharonClient::new(cfg.clone())?;
     let cookie = cli
         .cookie
         .clone()
@@ -125,6 +155,64 @@ async fn main() -> Result<()> {
     }
 
     match cli.command {
+        Command::Dns { action } => match action {
+            DnsAction::Status => {
+                let st = platform::split_dns_status(&cfg.dns.zone)?;
+                println!("backend:   {}", st.backend);
+                println!("zone:      {}", st.zone);
+                println!("installed: {}", st.installed);
+                println!("managed:   {}", st.managed_by_charon);
+                println!("detail:    {}", st.detail);
+            }
+            DnsAction::Install { port } => {
+                platform::install_split_dns(&cfg.dns.zone, Ipv4Addr::LOCALHOST, port, false)?;
+                println!(
+                    "已安装局部 Split DNS：*.{} -> 127.0.0.1:{port}",
+                    cfg.dns.zone
+                );
+            }
+            DnsAction::Cleanup => {
+                platform::cleanup_split_dns(&cfg.dns.zone, false)?;
+                println!("已清理 Charon 托管的局部 Split DNS：*.{}", cfg.dns.zone);
+            }
+        },
+        Command::Daemon { dns_port, listen } => {
+            let registry =
+                DynamicDnsRegistry::new(&cfg.dns.zone, cfg.dns.ferry_ip, cfg.dns.stale_grace);
+            let syncer = AtlasSyncer::new(client.clone(), registry.clone(), cfg.dns.sync_interval);
+            syncer.sync_once(true).await;
+
+            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+            tokio::spawn(syncer.run_until_shutdown(shutdown_rx.clone()));
+
+            let dns_server = PrivateDnsServer::new(
+                SocketAddr::from((cfg.dns.listen_ip, dns_port)),
+                cfg.dns.record_ttl_secs,
+                registry.clone(),
+                client.clone(),
+            );
+            tokio::spawn(async move {
+                if let Err(err) = dns_server.run_until_shutdown(shutdown_rx).await {
+                    tracing::error!(error = %err, "私有 DNS 服务异常退出");
+                }
+            });
+
+            let app = build_ferry_router(client, registry);
+            let listener = TcpListener::bind(&listen)
+                .await
+                .with_context(|| format!("监听地址绑定失败: {listen}"))?;
+
+            print_banner(&cfg.dns.zone, dns_port, &listen, &cli.atlas, &cli.group);
+            info!(listen = %listen, dns_port, zone = %cfg.dns.zone, "charon 两层摆渡服务已启动");
+
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = tokio::signal::ctrl_c().await;
+                    let _ = shutdown_tx.send(true);
+                })
+                .await
+                .context("charon 本地代理异常退出")?;
+        }
         Command::VpnUrl { url, decode } => {
             let parsed = Url::parse(&url).with_context(|| format!("无效 URL: {url}"))?;
             let out = if decode {
@@ -169,20 +257,6 @@ async fn main() -> Result<()> {
             println!("status:  {}", resp.status);
             println!("--- body ({} bytes) ---", resp.body.len());
             println!("{}", resp.text_lossy());
-        }
-        Command::Proxy { listen } => {
-            let app = build_proxy_router(client);
-
-            let listener = TcpListener::bind(&listen)
-                .await
-                .with_context(|| format!("监听地址绑定失败: {listen}"))?;
-
-            print_banner(&listen, &cli.atlas, &cli.group);
-            info!(listen = %listen, "charon 本地摆渡代理已启动");
-
-            axum::serve(listener, app)
-                .await
-                .context("charon 本地代理异常退出")?;
         }
     }
 
