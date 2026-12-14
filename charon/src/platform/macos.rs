@@ -10,6 +10,7 @@ use crate::platform::{SplitDnsStatus, state, validate_zone_name};
 
 pub const SENTINEL: &str = "# Managed by XJTU-Olympus Charon";
 const LAUNCH_AGENT_LABEL: &str = "cn.xjtu-launcher.charon";
+const BRIDGE_LAUNCHD_LABEL: &str = "cn.xjtu-launcher.charon-bridge";
 
 fn resolver_path(zone: &str) -> Result<PathBuf, CharonError> {
     validate_zone_name(zone)?;
@@ -89,10 +90,11 @@ fn get_proxy_bypass_domains(service: &str) -> Vec<String> {
     domains
 }
 
-fn build_add_bypass_commands(zone: &str, ferry_ip: Ipv4Addr) -> (Vec<String>, Vec<String>) {
+/// 尝试直接通过当前进程调用 `networksetup` 更新绕过列表，返回未能直接更新而需放入提权脚本的命令
+fn apply_add_bypass_directly_or_defer(zone: &str, ferry_ip: Ipv4Addr) -> (Vec<String>, Vec<String>) {
     let entries = vec![zone.to_string(), format!("*.{zone}"), ferry_ip.to_string()];
     let services = list_active_network_services();
-    let mut cmds = Vec::new();
+    let mut deferred_cmds = Vec::new();
     let mut modified = Vec::new();
 
     for svc in services {
@@ -105,20 +107,30 @@ fn build_add_bypass_commands(zone: &str, ferry_ip: Ipv4Addr) -> (Vec<String>, Ve
             }
         }
         if changed {
-            let args: Vec<String> = current.iter().map(|d| shell_quote(d)).collect();
-            cmds.push(format!(
-                "networksetup -setproxybypassdomains {} {} || true",
-                shell_quote(&svc),
-                args.join(" ")
-            ));
+            let ok = Command::new("networksetup")
+                .arg("-setproxybypassdomains")
+                .arg(&svc)
+                .args(&current)
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if ok {
+                state::append_log("INFO", &format!("已更新网卡 '{svc}' 系统代理绕过列表"));
+            } else {
+                let args: Vec<String> = current.iter().map(|d| shell_quote(d)).collect();
+                deferred_cmds.push(format!(
+                    "networksetup -setproxybypassdomains {} {} || true",
+                    shell_quote(&svc),
+                    args.join(" ")
+                ));
+            }
         }
         modified.push(svc);
     }
 
-    (cmds, modified)
+    (deferred_cmds, modified)
 }
 
-fn build_remove_bypass_commands(
+fn apply_remove_bypass_directly_or_defer(
     zone: &str,
     saved_services: &[String],
     ferry_ip: Option<Ipv4Addr>,
@@ -135,7 +147,7 @@ fn build_remove_bypass_commands(
         }
     }
 
-    let mut cmds = Vec::new();
+    let mut deferred_cmds = Vec::new();
     for svc in services {
         let current = get_proxy_bypass_domains(&svc);
         let filtered: Vec<String> = current
@@ -144,23 +156,33 @@ fn build_remove_bypass_commands(
             .cloned()
             .collect();
         if filtered.len() != current.len() {
-            let args = if filtered.is_empty() {
-                "Empty".to_string()
+            let mut cmd = Command::new("networksetup");
+            cmd.arg("-setproxybypassdomains").arg(&svc);
+            if filtered.is_empty() {
+                cmd.arg("Empty");
             } else {
-                filtered
-                    .iter()
-                    .map(|d| shell_quote(d))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            };
-            cmds.push(format!(
-                "networksetup -setproxybypassdomains {} {} || true",
-                shell_quote(&svc),
-                args
-            ));
+                cmd.args(&filtered);
+            }
+            let ok = cmd.output().is_ok_and(|o| o.status.success());
+            if !ok {
+                let args = if filtered.is_empty() {
+                    "Empty".to_string()
+                } else {
+                    filtered
+                        .iter()
+                        .map(|d| shell_quote(d))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                deferred_cmds.push(format!(
+                    "networksetup -setproxybypassdomains {} {} || true",
+                    shell_quote(&svc),
+                    args
+                ));
+            }
         }
     }
-    cmds
+    deferred_cmds
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -180,13 +202,16 @@ fn build_enable_shell_script(
     )];
     lines.extend(bypass_cmds.iter().cloned());
     lines.push(format!("ifconfig lo0 alias {ferry_ip} up"));
-    lines.push("dscacheutil -flushcache".to_string());
-    // 后台进程命令放最后且用换行分隔，绝不出现 `& ;` 的 POSIX 语法错误
+    // 通过 launchctl submit 提交为非持久化内存任务，避免 osascript 退出时回收后台子进程；重启自动消失
     lines.push(format!(
-        "nohup {} --internal-port-bridge {ferry_ip}:80 127.0.0.1:{http_target_port} {owner_pid} {} </dev/null >/dev/null 2>&1 &",
+        "launchctl remove {BRIDGE_LAUNCHD_LABEL} 2>/dev/null || true"
+    ));
+    lines.push(format!(
+        "launchctl submit -l {BRIDGE_LAUNCHD_LABEL} -- {} --internal-port-bridge {ferry_ip}:80 127.0.0.1:{http_target_port} {owner_pid} {}",
         shell_quote(&bridge_exe.to_string_lossy()),
         shell_quote(&token_path.to_string_lossy()),
     ));
+    lines.push("dscacheutil -flushcache".to_string());
     lines.join("\n")
 }
 
@@ -202,6 +227,9 @@ fn build_cleanup_shell_script(
     }
     lines.extend(bypass_cmds.iter().cloned());
     if let Some(ip) = remove_alias_ip {
+        lines.push(format!(
+            "launchctl remove {BRIDGE_LAUNCHD_LABEL} 2>/dev/null || true"
+        ));
         lines.push(format!("ifconfig lo0 -alias {ip} 2>/dev/null || true"));
     }
     lines.push("dscacheutil -flushcache".to_string());
@@ -254,7 +282,7 @@ pub fn install(
         )));
     }
 
-    let (bypass_cmds, services) = build_add_bypass_commands(zone, FERRY_LOOPBACK_IP);
+    let (bypass_cmds, services) = apply_add_bypass_directly_or_defer(zone, FERRY_LOOPBACK_IP);
     let mut lines = vec![format!(
         "mkdir -p /etc/resolver && printf '{SENTINEL}\\nnameserver {ip}\\nport {port}\\ntimeout 2\\n' > /etc/resolver/{zone}"
     )];
@@ -301,7 +329,7 @@ pub fn enable_campus_channel(
         )));
     }
 
-    let (bypass_cmds, services) = build_add_bypass_commands(zone, ferry_ip);
+    let (bypass_cmds, services) = apply_add_bypass_directly_or_defer(zone, ferry_ip);
     let script = build_enable_shell_script(
         zone,
         dns_ip,
@@ -372,7 +400,7 @@ pub fn cleanup(
         }
     }
 
-    let bypass_cmds = build_remove_bypass_commands(zone, saved_services, saved_ferry_ip);
+    let bypass_cmds = apply_remove_bypass_directly_or_defer(zone, saved_services, saved_ferry_ip);
     let alias_ip = remove_loopback_alias.then_some(saved_ferry_ip.unwrap_or(FERRY_LOOPBACK_IP));
     if !has_managed_resolver && bypass_cmds.is_empty() && alias_ip.is_none() {
         return Ok(());

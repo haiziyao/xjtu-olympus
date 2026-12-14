@@ -73,12 +73,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-14
+          - runner: macos-latest
             target: aarch64-apple-darwin
             os_kind: macos
             build_cli: true
             build_gui: true
-          - runner: macos-14
+          - runner: macos-latest
             target: x86_64-apple-darwin
             os_kind: macos
             build_cli: true
