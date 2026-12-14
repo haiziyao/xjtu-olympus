@@ -10,7 +10,7 @@ use proto::RequestAdvice;
 use crate::client::CharonClient;
 use crate::dns::{DynamicDnsRegistry, HostTarget};
 use crate::error::CharonError;
-use crate::transport::{CharonRequest, CharonResponse};
+use crate::transport::{CharonRequest, CharonResponse, webvpn::restore_webvpn_urls_in_text};
 
 #[derive(Clone)]
 struct FerryState {
@@ -40,6 +40,21 @@ pub fn build_ferry_router(client: CharonClient, registry: DynamicDnsRegistry) ->
 }
 
 async fn handle_ferry_request(State(state): State<FerryState>, req: Request) -> Response {
+    // 0. 兜底拦截残余的 WrdVPN 相对路径（例如 /http/77726476...），直接 302 还原到原始地址
+    if let Some(p_and_q) = req.uri().path_and_query().map(|pq| pq.as_str()) {
+        let restored = restore_webvpn_urls_in_text(p_and_q, &state.client.config().webvpn_origin);
+        if restored != p_and_q
+            && (restored.starts_with("http://") || restored.starts_with("https://"))
+            && let Ok(loc) = HeaderValue::from_str(&restored)
+        {
+            return Response::builder()
+                .status(StatusCode::FOUND)
+                .header(header::LOCATION, loc)
+                .body(Body::empty())
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+    }
+
     let raw_host = req
         .headers()
         .get(header::HOST)

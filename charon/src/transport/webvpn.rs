@@ -144,14 +144,27 @@ pub async fn send_via_webvpn(
         .request(req.method.clone(), vpn_url.clone())
         .timeout(timeout);
 
-    let mut has_cookie_header = false;
+    let mut browser_cookies: Vec<&str> = Vec::new();
     for (k, v) in &req.headers {
+        if k.eq_ignore_ascii_case("accept-encoding") {
+            // 避免浏览器请求 gzip/br 导致 WebVPN 返回压缩体而跳过 HTML/URL 反向清洗
+            continue;
+        }
         if k.eq_ignore_ascii_case("cookie") {
-            has_cookie_header = true;
+            if !v.trim().is_empty() {
+                browser_cookies.push(v.trim());
+            }
+            continue;
         }
         builder = builder.header(k.as_str(), v.as_str());
     }
-    if !has_cookie_header && let Some(cookie) = webvpn_cookie {
+    let merged_cookie = match (webvpn_cookie, browser_cookies.is_empty()) {
+        (Some(vpn), true) => Some(vpn.to_string()),
+        (Some(vpn), false) => Some(format!("{vpn}; {}", browser_cookies.join("; "))),
+        (None, false) => Some(browser_cookies.join("; ")),
+        (None, true) => None,
+    };
+    if let Some(cookie) = merged_cookie {
         builder = builder.header(reqwest::header::COOKIE, cookie);
     }
     if let Some(body) = &req.body {
@@ -186,14 +199,266 @@ pub async fn send_via_webvpn(
         .collect();
     let body = resp.bytes().await?.to_vec();
 
-    Ok(CharonResponse {
+    let mut out = CharonResponse {
         status,
         headers,
         body,
         channel: RouteChannel::WebVpn,
         target_url: vpn_url.to_string(),
         node_id,
-    })
+    };
+    sanitize_webvpn_response(&mut out, webvpn_origin);
+    Ok(out)
+}
+
+/// 反向清洗 WrdVPN 对响应头与网页正文的改写和脚本注入：
+/// 1. 还原 `Location` 重定向头中的 WebVPN 编码 URL；
+/// 2. 对 HTML 移除 WrdVPN 注入的 `__vpn_*` 配置块、`/wengine-vpn/js/main.js` 劫持脚本，并解包 `vpn_eval(...)`；
+/// 3. 对 HTML/JS/CSS 把被 WrdVPN 改写的 `https://webvpn.xjtu.edu.cn/http[-port]/<hex>` 与相对 `/http[-port]/<hex>` 全部还原为原始 URL。
+pub fn sanitize_webvpn_response(resp: &mut CharonResponse, webvpn_origin: &str) {
+    let mut is_html = false;
+    let mut is_text_web = false;
+
+    for (k, v) in &mut resp.headers {
+        if k.eq_ignore_ascii_case("location") {
+            *v = restore_webvpn_urls_in_text(v, webvpn_origin);
+        } else if k.eq_ignore_ascii_case("content-type") {
+            let ct = v.to_ascii_lowercase();
+            if ct.contains("text/html") || ct.contains("application/xhtml") {
+                is_html = true;
+                is_text_web = true;
+            } else if ct.contains("javascript")
+                || ct.contains("ecmascript")
+                || ct.contains("text/css")
+            {
+                is_text_web = true;
+            }
+        }
+    }
+
+    if !is_text_web || resp.body.is_empty() {
+        return;
+    }
+
+    let Ok(text) = std::str::from_utf8(&resp.body) else {
+        return;
+    };
+
+    let mut cleaned = if is_html {
+        let s = strip_wengine_injected_scripts(text);
+        unwrap_vpn_eval_blocks(&s)
+    } else {
+        text.to_string()
+    };
+    cleaned = restore_webvpn_urls_in_text(&cleaned, webvpn_origin);
+    resp.body = cleaned.into_bytes();
+    resp.headers
+        .retain(|(k, _)| !k.eq_ignore_ascii_case("content-encoding"));
+}
+
+/// 移除 WrdVPN 注入到 `<head>` 的 `__vpn_hostname_data` 配置 `<script>` 与 `/wengine-vpn/js/main.js` 引用标签
+fn strip_wengine_injected_scripts(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0usize;
+
+    while let Some(rel_start) = find_ascii_case_insensitive(&html[cursor..], "<script") {
+        let start = cursor + rel_start;
+        out.push_str(&html[cursor..start]);
+
+        let Some(rel_end) = find_ascii_case_insensitive(&html[start..], "</script>") else {
+            out.push_str(&html[start..]);
+            return out;
+        };
+        let end = start + rel_end + "</script>".len();
+        let block = &html[start..end];
+
+        let is_vpn_config = block.contains("var __vpn_hostname_data")
+            && block.contains("var __vpn_js_file");
+        let is_vpn_loader = block.contains("/wengine-vpn/");
+        if !is_vpn_config && !is_vpn_loader {
+            out.push_str(block);
+        }
+        cursor = end;
+    }
+
+    out.push_str(&html[cursor..]);
+    out
+}
+
+/// 解包 WrdVPN 对内联脚本加上的 `vpn_eval((function(){ ... }).toString().slice(12, -2),"");`
+fn unwrap_vpn_eval_blocks(html: &str) -> String {
+    const PREFIX: &str = "vpn_eval((function(){";
+    const SUFFIX_ANCHOR: &str = ").toString().slice(12, -2)";
+
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0usize;
+
+    while let Some(rel_start) = html[cursor..].find(PREFIX) {
+        let start = cursor + rel_start;
+        let inner_start = start + PREFIX.len();
+
+        let Some(rel_anchor) = html[inner_start..].find(SUFFIX_ANCHOR) else {
+            out.push_str(&html[cursor..]);
+            return out;
+        };
+        let anchor_pos = inner_start + rel_anchor;
+
+        // 向前找到闭合 function(){ 的最后一个 `}`
+        let inner_region = &html[inner_start..anchor_pos];
+        let Some(brace_pos) = inner_region.rfind('}') else {
+            out.push_str(&html[cursor..anchor_pos + SUFFIX_ANCHOR.len()]);
+            cursor = anchor_pos + SUFFIX_ANCHOR.len();
+            continue;
+        };
+
+        // 向后吞掉 `,"");` 或 `);`
+        let after_anchor = anchor_pos + SUFFIX_ANCHOR.len();
+        let tail_end = if let Some(rel_close) = html[after_anchor..].find(')') {
+            let mut end = after_anchor + rel_close + 1;
+            if html[end..].starts_with(';') {
+                end += 1;
+            }
+            end
+        } else {
+            after_anchor
+        };
+
+        out.push_str(&html[cursor..start]);
+        out.push_str(&inner_region[..brace_pos]);
+        cursor = tail_end;
+    }
+
+    out.push_str(&html[cursor..]);
+    out
+}
+
+/// 将文本中的所有 WebVPN 加密 URL 前缀（绝对或相对路径）还原为原始 `http(s)://host[:port]`
+pub fn restore_webvpn_urls_in_text(text: &str, webvpn_origin: &str) -> String {
+    let key_hex = hex::encode(WEBVPN_KEY);
+    if !text.contains(&key_hex) {
+        return text.to_string();
+    }
+    let origin = webvpn_origin.trim_end_matches('/');
+
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+
+    while let Some(rel_key) = text[cursor..].find(&key_hex) {
+        let key_pos = cursor + rel_key;
+        let cipher_start = key_pos + key_hex.len();
+
+        // 提取紧随其后的连续十六进制密文
+        let cipher_len = text[cipher_start..]
+            .bytes()
+            .take_while(|b| b.is_ascii_hexdigit())
+            .count();
+        let cipher_end = cipher_start + cipher_len;
+
+        if cipher_len > 0
+            && cipher_len % 2 == 0
+            && let Some((match_start, scheme, port)) =
+                match_webvpn_prefix(&text[cursor..key_pos], cursor, origin)
+            && let Some(host) = decrypt_webvpn_host(&text[cipher_start..cipher_end])
+        {
+            out.push_str(&text[cursor..match_start]);
+            match (scheme, port) {
+                ("http", None | Some(80)) => {
+                    out.push_str("http://");
+                    out.push_str(&host);
+                }
+                ("https", None | Some(443)) => {
+                    out.push_str("https://");
+                    out.push_str(&host);
+                }
+                (s, Some(p)) => {
+                    out.push_str(s);
+                    out.push_str("://");
+                    out.push_str(&host);
+                    out.push(':');
+                    out.push_str(&p.to_string());
+                }
+                (s, None) => {
+                    out.push_str(s);
+                    out.push_str("://");
+                    out.push_str(&host);
+                }
+            }
+            cursor = cipher_end;
+            continue;
+        }
+
+        // 未命中合法 WebVPN URL，保留并继续向后扫描
+        out.push_str(&text[cursor..cipher_start]);
+        cursor = cipher_start;
+    }
+
+    out.push_str(&text[cursor..]);
+    out
+}
+
+fn match_webvpn_prefix<'a>(
+    before_key: &str,
+    base_offset: usize,
+    origin: &str,
+) -> Option<(usize, &'a str, Option<u16>)> {
+    let without_trailing_slash = before_key.strip_suffix('/')?;
+    let slash_idx = without_trailing_slash.rfind('/')?;
+    let segment = &without_trailing_slash[slash_idx + 1..];
+
+    let (scheme, port): (&'a str, Option<u16>) = match segment {
+        "http" => ("http", None),
+        "https" => ("https", None),
+        _ => {
+            if let Some(p) = segment.strip_prefix("http-") {
+                ("http", Some(p.parse::<u16>().ok()?))
+            } else {
+                let p = segment.strip_prefix("https-")?;
+                ("https", Some(p.parse::<u16>().ok()?))
+            }
+        }
+    };
+
+    let before_segment_slash = &without_trailing_slash[..slash_idx];
+    if let Some(stripped) = before_segment_slash.strip_suffix(origin) {
+        return Some((base_offset + stripped.len(), scheme, port));
+    }
+
+    // 相对 WebVPN 路径（如 href="/http/777264..." 或 Location: /http/777264...）
+    let prev_char = before_segment_slash.chars().next_back();
+    let is_relative_boundary = matches!(
+        prev_char,
+        None | Some('"' | '\'' | '(' | '=' | ',' | ' ' | '\t' | '\r' | '\n')
+    );
+    if is_relative_boundary {
+        return Some((base_offset + slash_idx, scheme, port));
+    }
+
+    None
+}
+
+fn decrypt_webvpn_host(cipher_hex: &str) -> Option<String> {
+    let mut host_bytes = hex::decode(cipher_hex).ok()?;
+    cfb_mode::Decryptor::<aes::Aes128>::new(WEBVPN_KEY.into(), WEBVPN_KEY.into())
+        .decrypt(&mut host_bytes);
+    let host = std::str::from_utf8(&host_bytes).ok()?;
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+    {
+        return None;
+    }
+    Some(host.to_string())
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || n.len() > h.len() {
+        return None;
+    }
+    h.windows(n.len())
+        .position(|w| w.eq_ignore_ascii_case(n))
 }
 
 #[cfg(test)]
@@ -225,5 +490,54 @@ mod tests {
             decode_webvpn_url(&mapped, DEFAULT_WEBVPN_ORIGIN).unwrap(),
             original
         );
+    }
+
+    #[test]
+    fn sanitizes_wengine_injected_scripts_vpn_eval_and_rewritten_links() {
+        let dirty_html = r#"<!DOCTYPE html>
+<head>
+<script>
+var __vpn_hostname_data = "webvpn.xjtu.edu.cn";
+var __vpn_js_file = "/wengine-vpn/js/main.js?ver=20211207";
+</script>
+<script src="/wengine-vpn/js/main.js?ver=20211207" charset="utf-8"></script>
+</head>
+<body>
+<a href="https://webvpn.xjtu.edu.cn/http/77726476706e69737468656265737421f3ff408869387d52301083b88d1b203b">Chat</a>
+<a href="/http/77726476706e69737468656265737421ffe744922b396e5530009caed64d292155d5105b/">OpenLife</a>
+<a href="https://webvpn.xjtu.edu.cn/http/77726476706e69737468656265737421f3f84c91323e6144674588bc911b2b20cbe467195aee59bb30/health">API</a>
+<script>vpn_eval((function(){
+  fetch('/api/messages');
+}
+).toString().slice(12, -2),"");</script>
+</body>"#;
+
+        let mut resp = CharonResponse {
+            status: 200,
+            headers: vec![
+                ("content-type".into(), "text/html; charset=utf-8".into()),
+                (
+                    "location".into(),
+                    "https://webvpn.xjtu.edu.cn/http/77726476706e69737468656265737421f3ff408869387d52301083b88d1b203b/room"
+                        .into(),
+                ),
+            ],
+            body: dirty_html.as_bytes().to_vec(),
+            channel: RouteChannel::WebVpn,
+            target_url: "https://webvpn.xjtu.edu.cn/http-18081/test".into(),
+            node_id: Some("orangepi-1".into()),
+        };
+
+        sanitize_webvpn_response(&mut resp, DEFAULT_WEBVPN_ORIGIN);
+
+        let cleaned = String::from_utf8(resp.body).unwrap();
+        assert!(!cleaned.contains("__vpn_hostname_data"));
+        assert!(!cleaned.contains("/wengine-vpn/js/main.js"));
+        assert!(!cleaned.contains("vpn_eval"));
+        assert!(cleaned.contains("href=\"http://chat.hub.xjtu.cn\""));
+        assert!(cleaned.contains("href=\"http://openlife.hub.xjtu.cn/\""));
+        assert!(cleaned.contains("href=\"http://community-api.hub.xjtu.cn/health\""));
+        assert!(cleaned.contains("fetch('/api/messages');"));
+        assert_eq!(resp.headers[1].1, "http://chat.hub.xjtu.cn/room");
     }
 }
