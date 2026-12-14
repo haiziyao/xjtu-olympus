@@ -20,16 +20,25 @@ pub struct DnsPlatformState {
     pub listen_ip: String,
     pub listen_port: u16,
     pub phase: ConfigPhase,
+    #[serde(default)]
+    pub bypass_services: Vec<String>,
+    #[serde(default)]
+    pub port80_bridge: bool,
 }
 
-pub fn state_file_path() -> PathBuf {
+pub fn state_dir() -> PathBuf {
     let base = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
-    base.join(".local")
-        .join("state")
-        .join("xjtu-olympus")
-        .join("charon-dns-state.json")
+    base.join(".local").join("state").join("xjtu-olympus")
+}
+
+pub fn state_file_path() -> PathBuf {
+    state_dir().join("charon-dns-state.json")
+}
+
+pub fn bridge_token_path(owner_pid: u32) -> PathBuf {
+    state_dir().join(format!("charon-bridge-{owner_pid}.alive"))
 }
 
 pub fn save_state(state: &DnsPlatformState) -> std::io::Result<()> {

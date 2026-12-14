@@ -1,24 +1,54 @@
 import { LineEdit, VerticalBox } from "std-widgets.slint";
 
-component PrimaryButton inherits Rectangle {
+component ToggleSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled();
+
+    width: 44px;
+    height: 24px;
+    border-radius: 12px;
+    background: !enabled ? #1f2a44 : (checked ? #48d9cd : #2a3656);
+    border-width: 1px;
+    border-color: checked ? #48d9cd88 : #ffffff18;
+    animate background { duration: 150ms; easing: ease-out; }
+
+    Rectangle {
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        y: 3px;
+        x: root.checked ? 23px : 3px;
+        background: root.checked ? #0b1120 : #cbd5e1;
+        animate x { duration: 150ms; easing: ease-out; }
+    }
+
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.toggled(); }
+    }
+}
+
+component ActionButton inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
-    in property <bool> accent: true;
+    in property <bool> success: false;
     callback clicked();
 
-    height: 38px;
-    border-radius: 10px;
-    background: !enabled ? #24304d :
-        (accent ?
-            (ta.pressed ? #3b82f6 : (ta.has-hover ? #5aa0ff : @linear-gradient(120deg, #48d9cd 0%, #5596ff 100%))) :
-            (ta.pressed ? #1e2944 : (ta.has-hover ? #253356 : #1b2644)));
-    border-width: accent ? 0px : 1px;
-    border-color: #ffffff1f;
+    height: 40px;
+    border-radius: 11px;
+    background: !enabled ? #23304d :
+        (success ?
+            (ta.pressed ? #123e3e : (ta.has-hover ? #194f4e : #133b3b)) :
+            (ta.pressed ? #3b82f6 : (ta.has-hover ? #5aa0ff : @linear-gradient(120deg, #48d9cd 0%, #5596ff 100%))));
+    border-width: success ? 1px : 0px;
+    border-color: #48d9cd55;
 
     Text {
         text: root.label;
-        color: !root.enabled ? #8896b3 : (root.accent ? #0b1120 : #eef2ff);
-        font-size: 13px;
+        color: !root.enabled ? #8896b3 : (root.success ? #48d9cd : #0b1120);
+        font-size: 13.5px;
         font-weight: 650;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -32,258 +62,276 @@ component PrimaryButton inherits Rectangle {
 }
 
 export component CharonWindow inherits Window {
-    title: "Charon · XJTU 私有域名与校园摆渡";
-    width: 452px;
-    height: 670px;
+    title: "Charon";
+    preferred-width: 372px;
+    min-width: 356px;
     background: #0b1120;
 
     in-out property <string> username: "";
     in-out property <string> password: "";
-    in-out property <string> group: "prod";
-    in-out property <string> dns-zone: "hub.xjtu.cn";
-    in-out property <string> service-name: "community-api";
+    in-out property <string> captcha-code: "";
+    in-out property <bool> captcha-visible: false;
+    in-out property <image> captcha-image;
+    in-out property <string> atlas-url: "https://atlas.xjtu-launcher.cn";
 
     in-out property <bool> logged-in: false;
     in-out property <string> logged-in-user: "";
     in-out property <bool> busy: false;
-    in-out property <string> status-text: "1) 登录西交 WebVPN  2) 开启私有 DNS 与摆渡服务，即可直接访问 orangepi-1.hub.xjtu.cn:8080";
-    in-out property <bool> status-error: false;
 
-    in-out property <bool> split-dns-installed: false;
-    in-out property <bool> ferry-running: false;
-    in-out property <string> ferry-addr: "127.0.0.1:8080";
-    in-out property <string> synced-summary: "正在连接 Atlas 同步节点...";
-    in-out property <string> probe-result: "尚未测试";
+    in-out property <bool> autostart-enabled: false;
+    in-out property <bool> channel-enabled: false;
+    in-out property <string> status-pill: "等待连接 Atlas...";
+    in-out property <string> footer-text: "";
+    in-out property <bool> footer-error: false;
 
+    callback config-changed();
     callback submit-login();
-    callback toggle-ferry();
-    callback toggle-split-dns();
-    callback test-campus();
+    callback refresh-captcha();
+    callback toggle-autostart();
+    callback toggle-channel();
+    callback open-portal();
 
     VerticalBox {
-        padding: 20px;
-        spacing: 12px;
+        padding: 22px;
+        spacing: 14px;
 
-        // 顶部品牌区
-        HorizontalLayout {
-            spacing: 14px;
-            alignment: start;
+        // 顶部居中：图标 + 标题 + 1 行状态胶囊
+        VerticalLayout {
+            alignment: center;
+            spacing: 6px;
 
-            Image {
-                source: @image-url("../../assets/icons/charon.svg");
-                width: 50px;
-                height: 50px;
+            HorizontalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../../assets/icons/charon.svg");
+                    width: 58px;
+                    height: 58px;
+                }
             }
 
-            VerticalLayout {
+            Text {
+                text: "Charon";
+                color: #eef2ff;
+                font-size: 22px;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+
+            HorizontalLayout {
                 alignment: center;
-                spacing: 3px;
-                horizontal-stretch: 1;
+                spacing: 8px;
 
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
+                Rectangle {
+                    height: 24px;
+                    border-radius: 12px;
+                    background: root.channel-enabled ? #113838 : #141d35;
+                    border-width: 1px;
+                    border-color: root.channel-enabled ? #48d9cd55 : #eef2ff1a;
 
-                    Text {
-                        text: "Charon";
-                        color: #eef2ff;
-                        font-size: 20px;
-                        font-weight: 700;
-                    }
-
-                    Rectangle {
-                        height: 22px;
-                        border-radius: 11px;
-                        background: root.logged-in ? #133b3b : #252246;
-                        border-width: 1px;
-                        border-color: root.logged-in ? #48d9cd66 : #9383fa55;
-
-                        HorizontalLayout {
-                            padding-left: 9px;
-                            padding-right: 9px;
-                            alignment: center;
-                            Text {
-                                text: root.logged-in ? "已登录 · " + root.logged-in-user : "未登录 WebVPN";
-                                color: root.logged-in ? #48d9cd : #c4b5fd;
-                                font-size: 11px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        alignment: center;
+                        Text {
+                            text: root.status-pill;
+                            color: root.channel-enabled ? #48d9cd : #94a3b8;
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            vertical-alignment: center;
                         }
                     }
                 }
 
-                Text {
-                    text: "Layer 1 私有 Split DNS (*." + root.dns-zone + ")  +  Layer 2 无感路由摆渡";
-                    color: #94a3b8;
-                    font-size: 11.5px;
+                if root.channel-enabled : Rectangle {
+                    height: 24px;
+                    border-radius: 12px;
+                    background: portal-ta.has-hover ? #1e2d4f : #141d35;
+                    border-width: 1px;
+                    border-color: #ffce5d44;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        alignment: center;
+                        Text {
+                            text: "打开 hub.xjtu.cn ↗";
+                            color: #ffce5d;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    portal-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-portal(); }
+                    }
                 }
             }
         }
 
-        // 卡片 1：西交统一身份登录
+        // 卡片 1：账号登录（用户名一行 + 密码一行 + 按需验证码 + 登录按钮）
         Rectangle {
             background: #141d35;
-            border-radius: 15px;
+            border-radius: 16px;
             border-width: 1px;
-            border-color: #eef2ff1a;
+            border-color: #eef2ff16;
 
             VerticalBox {
-                padding: 15px;
-                spacing: 9px;
+                padding: 16px;
+                spacing: 10px;
 
-                Text {
-                    text: "1. 西交统一身份认证（CAS → WebVPN）";
-                    color: #eef2ff;
-                    font-size: 13px;
-                    font-weight: 650;
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-                    LineEdit {
-                        horizontal-stretch: 1;
-                        text <=> root.username;
-                        placeholder-text: "NetID / 学号";
-                        enabled: !root.busy;
-                        height: 35px;
-                        accepted => { root.submit-login(); }
-                    }
-                    LineEdit {
-                        horizontal-stretch: 1;
-                        text <=> root.password;
-                        placeholder-text: "统一身份密码";
-                        input-type: InputType.password;
-                        enabled: !root.busy;
-                        height: 35px;
-                        accepted => { root.submit-login(); }
-                    }
-                }
-
-                PrimaryButton {
-                    label: root.busy ? "正在连接交大 CAS..." : (root.logged-in ? "重新登录 WebVPN" : "登录 WebVPN");
+                LineEdit {
+                    text <=> root.username;
+                    placeholder-text: "西交 NetID / 学号";
                     enabled: !root.busy;
-                    accent: true;
+                    height: 38px;
+                    edited => { root.config-changed(); }
+                    accepted => { root.submit-login(); }
+                }
+
+                LineEdit {
+                    text <=> root.password;
+                    placeholder-text: "统一身份认证密码";
+                    input-type: InputType.password;
+                    enabled: !root.busy;
+                    height: 38px;
+                    edited => { root.config-changed(); }
+                    accepted => { root.submit-login(); }
+                }
+
+                if root.captcha-visible : HorizontalLayout {
+                    spacing: 8px;
+
+                    Rectangle {
+                        width: 104px;
+                        height: 38px;
+                        border-radius: 9px;
+                        background: #0e162a;
+                        border-width: 1px;
+                        border-color: #eef2ff22;
+                        clip: true;
+
+                        Image {
+                            source: root.captcha-image;
+                            width: 100%;
+                            height: 100%;
+                            image-fit: contain;
+                        }
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.refresh-captcha(); }
+                        }
+                    }
+
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        text <=> root.captcha-code;
+                        placeholder-text: "输入左侧验证码";
+                        enabled: !root.busy;
+                        height: 38px;
+                        accepted => { root.submit-login(); }
+                    }
+                }
+
+                ActionButton {
+                    label: root.busy ? "登录中..." :
+                        (root.logged-in ? "已登录 · " + root.logged-in-user + "（重新登录）" : "登录");
+                    enabled: !root.busy;
+                    success: root.logged-in;
                     clicked => { root.submit-login(); }
                 }
             }
         }
 
-        // 卡片 2：Layer 1 私有 Split DNS + Layer 2 Host 路由转发
+        // 卡片 2：极简开关与 Atlas 地址
         Rectangle {
             background: #141d35;
-            border-radius: 15px;
+            border-radius: 16px;
             border-width: 1px;
-            border-color: #eef2ff1a;
+            border-color: #eef2ff16;
 
             VerticalBox {
-                padding: 15px;
-                spacing: 10px;
+                padding: 16px;
+                spacing: 12px;
 
+                // 行 1：开机自启动
                 HorizontalLayout {
                     alignment: space-between;
                     Text {
-                        text: "2. 私有 DNS 分流 & 本地摆渡转发";
+                        text: "开机自启动";
                         color: #eef2ff;
-                        font-size: 13px;
-                        font-weight: 650;
-                    }
-                    Text {
-                        text: root.split-dns-installed ? "Split DNS 已接管" : "Split DNS 未开启";
-                        color: root.split-dns-installed ? #48d9cd : #ffce5d;
-                        font-size: 11.5px;
+                        font-size: 13.5px;
+                        font-weight: 500;
                         vertical-alignment: center;
                     }
+                    ToggleSwitch {
+                        checked: root.autostart-enabled;
+                        enabled: !root.busy;
+                        toggled => { root.toggle-autostart(); }
+                    }
                 }
 
+                Rectangle { height: 1px; background: #eef2ff10; }
+
+                // 行 2：校园通道（一键总控 Split DNS + 系统代理绕过 + 免端口转发）
                 HorizontalLayout {
-                    spacing: 8px;
-                    PrimaryButton {
-                        horizontal-stretch: 1;
-                        label: root.split-dns-installed ? "关闭并清理 Split DNS" : "开启 Split DNS (" + root.dns-zone + ")";
-                        enabled: !root.busy;
-                        accent: false;
-                        clicked => { root.toggle-split-dns(); }
+                    alignment: space-between;
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: "校园通道";
+                            color: #eef2ff;
+                            font-size: 13.5px;
+                            font-weight: 500;
+                        }
+                        Text {
+                            text: "接管 *.hub.xjtu.cn · 自动绕过系统代理";
+                            color: #64748b;
+                            font-size: 11px;
+                        }
                     }
-                    PrimaryButton {
-                        horizontal-stretch: 1;
-                        label: root.ferry-running ? "停止两层服务" : "启动两层服务";
-                        enabled: !root.busy;
-                        accent: false;
-                        clicked => { root.toggle-ferry(); }
+                    VerticalLayout {
+                        alignment: center;
+                        ToggleSwitch {
+                            checked: root.channel-enabled;
+                            enabled: !root.busy;
+                            toggled => { root.toggle-channel(); }
+                        }
                     }
                 }
 
-                Rectangle {
-                    border-radius: 9px;
-                    background: #0e162a;
-                    border-width: 1px;
-                    border-color: #eef2ff14;
+                Rectangle { height: 1px; background: #eef2ff10; }
 
-                    VerticalLayout {
-                        padding: 10px;
-                        spacing: 4px;
-                        Text {
-                            text: root.synced-summary;
-                            color: #ffce5d;
-                            font-size: 11.5px;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: root.ferry-running
-                                ? "已就绪：访问 http://orangepi-1." + root.dns-zone + ":8080/health"
-                                : "本地两层服务未启动（DNS :15353 + Host 转发 " + root.ferry-addr + "）";
-                            color: #94a3b8;
-                            font-size: 11.5px;
-                            wrap: word-wrap;
-                        }
+                // 行 3：Atlas 地址
+                VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Atlas 地址";
+                        color: #94a3b8;
+                        font-size: 12px;
+                        font-weight: 500;
+                    }
+                    LineEdit {
+                        text <=> root.atlas-url;
+                        placeholder-text: "https://atlas.xjtu-launcher.cn";
+                        enabled: !root.busy;
+                        height: 36px;
+                        edited => { root.config-changed(); }
+                        accepted => { root.config-changed(); }
                     }
                 }
             }
         }
 
-        // 卡片 3：一键验收与状态反馈
-        Rectangle {
-            background: #141d35;
-            border-radius: 15px;
-            border-width: 1px;
-            border-color: #eef2ff1a;
-
-            VerticalBox {
-                padding: 15px;
-                spacing: 9px;
-
-                PrimaryButton {
-                    label: "测试访问香橙派 (orangepi-1 / community-api)";
-                    enabled: !root.busy;
-                    accent: false;
-                    clicked => { root.test-campus(); }
-                }
-
-                Rectangle {
-                    border-radius: 9px;
-                    background: root.status-error ? #3b1c24 : #0e162a;
-                    border-width: 1px;
-                    border-color: root.status-error ? #ff865d66 : #eef2ff14;
-
-                    VerticalLayout {
-                        padding: 10px;
-                        spacing: 4px;
-                        Text {
-                            text: "连通实测：" + root.probe-result;
-                            color: #48d9cd;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: root.status-text;
-                            color: root.status-error ? #ff9e7d : #cbd5e1;
-                            font-size: 11.5px;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-            }
+        // 底部轻提示（仅在有状态或错误时展示）
+        if root.footer-text != "" : Text {
+            text: root.footer-text;
+            color: root.footer-error ? #ff9e7d : #94a3b8;
+            font-size: 11.5px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
         }
     }
 }

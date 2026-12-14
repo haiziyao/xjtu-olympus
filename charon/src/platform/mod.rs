@@ -2,7 +2,13 @@
 mod macos;
 pub mod state;
 
-use std::net::Ipv4Addr;
+use std::fs;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use tokio::net::{TcpListener, TcpStream};
 
 use crate::error::CharonError;
 use crate::platform::state::{ConfigPhase, DnsPlatformState};
@@ -53,7 +59,7 @@ pub fn split_dns_status(zone: &str) -> Result<SplitDnsStatus, CharonError> {
     }
 }
 
-/// 幂等安装局部 Split DNS 规则并写入事务状态文件
+/// 幂等安装局部 Split DNS 规则并写入事务状态文件（CLI 兼容接口）
 pub fn install_split_dns(
     zone: &str,
     ip: Ipv4Addr,
@@ -63,13 +69,15 @@ pub fn install_split_dns(
     validate_zone_name(zone)?;
 
     let mut st = DnsPlatformState {
-        schema_version: 1,
+        schema_version: 2,
         owner_pid: std::process::id(),
         backend: current_backend_name().to_string(),
         zone: zone.to_string(),
         listen_ip: ip.to_string(),
         listen_port: port,
         phase: ConfigPhase::Applying,
+        bypass_services: Vec::new(),
+        port80_bridge: false,
     };
     let _ = state::save_state(&st);
 
@@ -82,14 +90,15 @@ pub fn install_split_dns(
         {
             let _ = (ip, port, allow_gui_prompt);
             Err(CharonError::PlatformDns(
-                "当前操作系统暂未实现自动 Split DNS 安装（Phase 4 计划支持 Windows NRPT 与 Linux systemd-resolved）".into(),
+                "当前操作系统暂未实现自动 Split DNS 安装".into(),
             ))
         }
     };
 
     match res {
-        Ok(()) => {
+        Ok(services) => {
             st.phase = ConfigPhase::Active;
+            st.bypass_services = services;
             let _ = state::save_state(&st);
             Ok(())
         }
@@ -100,23 +109,102 @@ pub fn install_split_dns(
     }
 }
 
-/// 幂等清理 Charon 托管的局部 Split DNS 规则
-pub fn cleanup_split_dns(zone: &str, allow_gui_prompt: bool) -> Result<(), CharonError> {
+/// 一键开启「校园通道」：局部 Split DNS + 系统代理绕过 + 免端口 80 转发桥
+pub fn enable_campus_channel(
+    zone: &str,
+    dns_ip: Ipv4Addr,
+    dns_port: u16,
+    http_target_port: u16,
+    bridge_exe: &Path,
+    allow_gui_prompt: bool,
+) -> Result<PathBuf, CharonError> {
     validate_zone_name(zone)?;
 
-    if let Some(mut st) = state::load_state() {
-        st.phase = ConfigPhase::Cleaning;
-        let _ = state::save_state(&st);
+    let owner_pid = std::process::id();
+    let token_path = state::bridge_token_path(owner_pid);
+    if let Some(parent) = token_path.parent() {
+        let _ = fs::create_dir_all(parent);
     }
+    fs::write(&token_path, format!("{owner_pid}\n"))
+        .map_err(|e| CharonError::PlatformDns(format!("写入桥接保活标记失败: {e}")))?;
+
+    let mut st = DnsPlatformState {
+        schema_version: 2,
+        owner_pid,
+        backend: current_backend_name().to_string(),
+        zone: zone.to_string(),
+        listen_ip: dns_ip.to_string(),
+        listen_port: dns_port,
+        phase: ConfigPhase::Applying,
+        bypass_services: Vec::new(),
+        port80_bridge: true,
+    };
+    let _ = state::save_state(&st);
 
     let res = {
         #[cfg(target_os = "macos")]
         {
-            macos::cleanup(zone, allow_gui_prompt)
+            macos::enable_campus_channel(
+                zone,
+                dns_ip,
+                dns_port,
+                http_target_port,
+                bridge_exe,
+                owner_pid,
+                &token_path,
+                allow_gui_prompt,
+            )
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = allow_gui_prompt;
+            let _ = (dns_ip, dns_port, http_target_port, bridge_exe, allow_gui_prompt);
+            Err(CharonError::PlatformDns(
+                "当前操作系统暂未实现一键校园通道安装".into(),
+            ))
+        }
+    };
+
+    match res {
+        Ok(services) => {
+            st.phase = ConfigPhase::Active;
+            st.bypass_services = services;
+            let _ = state::save_state(&st);
+            Ok(token_path)
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&token_path);
+            state::remove_state();
+            Err(err)
+        }
+    }
+}
+
+/// 幂等清理 Charon 托管的局部 Split DNS、系统代理绕过与免端口回环别名
+pub fn cleanup_split_dns(zone: &str, allow_gui_prompt: bool) -> Result<(), CharonError> {
+    validate_zone_name(zone)?;
+
+    let saved = state::load_state();
+    let saved_services = saved
+        .as_ref()
+        .map(|s| s.bypass_services.clone())
+        .unwrap_or_default();
+    let had_bridge = saved.as_ref().is_none_or(|s| s.port80_bridge);
+
+    if let Some(mut st) = saved {
+        let _ = fs::remove_file(state::bridge_token_path(st.owner_pid));
+        st.phase = ConfigPhase::Cleaning;
+        let _ = state::save_state(&st);
+    }
+    let _ = fs::remove_file(state::bridge_token_path(std::process::id()));
+
+    let res = {
+        #[cfg(target_os = "macos")]
+        {
+            macos::cleanup(zone, &saved_services, had_bridge, allow_gui_prompt)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (saved_services, had_bridge, allow_gui_prompt);
             Ok(())
         }
     };
@@ -125,6 +213,89 @@ pub fn cleanup_split_dns(zone: &str, allow_gui_prompt: bool) -> Result<(), Charo
         state::remove_state();
     }
     res
+}
+
+/// 仅停止免端口 80 桥接进程（删除用户态保活标记即可让桥接进程在 500ms 内自退，无需管理员密码）
+pub fn stop_port_bridge_silently() {
+    let _ = fs::remove_file(state::bridge_token_path(std::process::id()));
+}
+
+pub fn autostart_enabled() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::autostart_enabled()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), CharonError> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::set_autostart(enabled, exe_path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (enabled, exe_path);
+        Err(CharonError::PlatformDns("当前平台暂未实现开机自启动".into()))
+    }
+}
+
+/// 轻量级单线程回环 80 -> 本地摆渡端口转发桥（含父进程与保活标记看门狗，异常退出自动回收）
+pub async fn run_internal_port_bridge(
+    listen: SocketAddr,
+    target: SocketAddr,
+    owner_pid: u32,
+    token_path: PathBuf,
+) -> Result<(), CharonError> {
+    if !listen.ip().is_loopback() || !target.ip().is_loopback() {
+        return Err(CharonError::PlatformDns(
+            "安全拒绝：端口桥接仅允许绑定与转发到回环地址".into(),
+        ));
+    }
+
+    let listener = TcpListener::bind(listen)
+        .await
+        .map_err(|e| CharonError::PlatformDns(format!("绑定 {listen} 失败: {e}")))?;
+
+    let mut check_tick = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        tokio::select! {
+            _ = check_tick.tick() => {
+                if !token_path.exists() || !is_pid_alive(owner_pid) {
+                    break;
+                }
+            }
+            accepted = listener.accept() => {
+                let Ok((mut inbound, _)) = accepted else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    if let Ok(mut outbound) = TcpStream::connect(target).await {
+                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                    }
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
 }
 
 fn current_backend_name() -> &'static str {

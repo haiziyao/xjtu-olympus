@@ -7,7 +7,7 @@ use tokio::sync::RwLock;
 use tracing::{debug, warn};
 use url::Url;
 
-use crate::auth;
+use crate::auth::{self, CaptchaChallenge, LoginOutcome};
 use crate::cache::RouterCache;
 use crate::config::CharonConfig;
 use crate::error::CharonError;
@@ -19,6 +19,7 @@ use crate::transport::{CharonRequest, CharonResponse};
 #[derive(Clone)]
 pub struct CharonClient {
     config: CharonConfig,
+    atlas_url: Arc<RwLock<String>>,
     http: Client,
     direct_http: Client,
     cache: RouterCache,
@@ -42,8 +43,12 @@ impl CharonClient {
             .build()?;
 
         let cache = RouterCache::new(config.route_cache_ttl, config.direct_fail_cooldown);
+        let atlas_url = Arc::new(RwLock::new(
+            config.atlas_url.trim().trim_end_matches('/').to_string(),
+        ));
         Ok(Self {
             config,
+            atlas_url,
             http,
             direct_http,
             cache,
@@ -55,6 +60,19 @@ impl CharonClient {
         &self.config
     }
 
+    /// 运行时热更新 Atlas 控制面地址并清空旧路由缓存
+    pub async fn set_atlas_url(&self, url: &str) {
+        let cleaned = url.trim().trim_end_matches('/').to_string();
+        if !cleaned.is_empty() {
+            *self.atlas_url.write().await = cleaned;
+            self.cache.invalidate_all().await;
+        }
+    }
+
+    pub async fn atlas_url(&self) -> String {
+        self.atlas_url.read().await.clone()
+    }
+
     /// 使用西交 NetID + 密码登录统一身份认证并换取 WebVPN 会话
     pub async fn login_webvpn(
         &self,
@@ -62,6 +80,33 @@ impl CharonClient {
         password: &str,
     ) -> Result<String, CharonError> {
         auth::login_webvpn(&self.http, &self.config.webvpn_origin, username, password).await
+    }
+
+    /// 交互式登录（支持 CAS 图形验证码二次提交）
+    pub async fn login_webvpn_interactive(
+        &self,
+        username: &str,
+        password: &str,
+        challenge: Option<&CaptchaChallenge>,
+        captcha_code: &str,
+    ) -> Result<LoginOutcome, CharonError> {
+        auth::login_webvpn_interactive(
+            &self.http,
+            &self.config.webvpn_origin,
+            username,
+            password,
+            challenge,
+            captcha_code,
+        )
+        .await
+    }
+
+    /// 刷新 CAS 图形验证码图片
+    pub async fn refresh_captcha_image(
+        &self,
+        challenge: &CaptchaChallenge,
+    ) -> Result<Vec<u8>, CharonError> {
+        auth::refresh_captcha_image(&self.http, challenge).await
     }
 
     /// 校验当前客户端是否已持有有效 WebVPN 登录态
@@ -94,12 +139,9 @@ impl CharonClient {
             return Ok(cached);
         }
 
-        let mut url = Url::parse(&format!(
-            "{}{}",
-            self.config.atlas_url.trim_end_matches('/'),
-            proto::PATH_ROUTE
-        ))
-        .map_err(|e| CharonError::InvalidUrl(e.to_string()))?;
+        let base = self.atlas_url.read().await.clone();
+        let mut url = Url::parse(&format!("{base}{}", proto::PATH_ROUTE))
+            .map_err(|e| CharonError::InvalidUrl(e.to_string()))?;
 
         url.query_pairs_mut()
             .append_pair("group", &self.config.group)
@@ -216,12 +258,9 @@ impl CharonClient {
         &self,
         if_none_match: Option<&str>,
     ) -> Result<Option<(CatalogResponse, Option<String>)>, CharonError> {
-        let mut url = Url::parse(&format!(
-            "{}{}",
-            self.config.atlas_url.trim_end_matches('/'),
-            proto::PATH_CATALOG
-        ))
-        .map_err(|e| CharonError::InvalidUrl(e.to_string()))?;
+        let base = self.atlas_url.read().await.clone();
+        let mut url = Url::parse(&format!("{base}{}", proto::PATH_CATALOG))
+            .map_err(|e| CharonError::InvalidUrl(e.to_string()))?;
 
         url.query_pairs_mut()
             .append_pair("group", &self.config.group);

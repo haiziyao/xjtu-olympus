@@ -48,6 +48,8 @@ pub struct CatalogSnapshot {
 
 #[derive(Debug, Clone)]
 struct RegistryState {
+    ferry_ip: Ipv4Addr,
+    route_nonstandard_http_via_ferry: bool,
     snapshot: Option<CatalogSnapshot>,
     /// label -> CatalogNode
     nodes_by_label: HashMap<String, CatalogNode>,
@@ -59,7 +61,6 @@ struct RegistryState {
 #[derive(Clone)]
 pub struct DynamicDnsRegistry {
     zone: String,
-    ferry_ip: Ipv4Addr,
     stale_grace: Duration,
     inner: Arc<RwLock<RegistryState>>,
 }
@@ -69,9 +70,10 @@ impl DynamicDnsRegistry {
         let zone = normalize_fqdn(&zone.into());
         Self {
             zone,
-            ferry_ip,
             stale_grace,
             inner: Arc::new(RwLock::new(RegistryState {
+                ferry_ip,
+                route_nonstandard_http_via_ferry: false,
                 snapshot: None,
                 nodes_by_label: HashMap::new(),
                 services_by_label: HashMap::new(),
@@ -83,8 +85,11 @@ impl DynamicDnsRegistry {
         &self.zone
     }
 
-    pub fn ferry_ip(&self) -> Ipv4Addr {
-        self.ferry_ip
+    /// 切换本地摆渡回环地址与是否对非 80 端口 HTTP 服务启用本地免端口转发
+    pub async fn set_ferry_mode(&self, ferry_ip: Ipv4Addr, route_nonstandard_http_via_ferry: bool) {
+        let mut guard = self.inner.write().await;
+        guard.ferry_ip = ferry_ip;
+        guard.route_nonstandard_http_via_ferry = route_nonstandard_http_via_ferry;
     }
 
     /// 原子更新来自 Atlas `/api/v1/catalog` 的最新目录快照
@@ -137,6 +142,14 @@ impl DynamicDnsRegistry {
         guard.services_by_label = services_by_label;
     }
 
+    /// 收到 Atlas 304 Not Modified 时续期本地快照的活跃时间戳，防止宽限期误判过期
+    pub async fn touch_freshness(&self) {
+        let mut guard = self.inner.write().await;
+        if let Some(snap) = guard.snapshot.as_mut() {
+            snap.updated_at = Instant::now();
+        }
+    }
+
     /// 读取当前有效快照（超过宽限期返回 None）
     pub async fn snapshot(&self) -> Option<CatalogSnapshot> {
         let guard = self.inner.read().await;
@@ -151,8 +164,9 @@ impl DynamicDnsRegistry {
     pub async fn lookup_dns(&self, raw_name: &str, direct_cooled_down: bool) -> DnsLookup {
         let name = normalize_fqdn(raw_name);
         if name == self.zone {
+            let guard = self.inner.read().await;
             return DnsLookup::Resolved {
-                ips: vec![self.ferry_ip],
+                ips: vec![guard.ferry_ip],
                 txt: format!("olympus-zone={};mode=portal", self.zone),
                 srvs: vec![],
             };
@@ -211,7 +225,11 @@ impl DynamicDnsRegistry {
         let Ok(campus_ip) = node.campus_ip.parse::<Ipv4Addr>() else {
             return DnsLookup::NotFound;
         };
-        let ip = if use_direct { campus_ip } else { self.ferry_ip };
+        let ip = if use_direct {
+            campus_ip
+        } else {
+            state.ferry_ip
+        };
         let mode = if use_direct { "direct" } else { "ferry" };
         let srvs = node
             .services
@@ -240,7 +258,14 @@ impl DynamicDnsRegistry {
             return DnsLookup::NotFound;
         }
 
-        let ips: Vec<Ipv4Addr> = if use_direct {
+        // 若启用了免端口 80 转发桥且服务是跑在非 80 端口上的 HTTP 站点（如 welcome:18081），
+        // 即使在校内也先过本地 Layer 2 透明转发再直连 10.x.x.x:18081，保证浏览器 http://<svc>.hub.xjtu.cn 免端口可用
+        let needs_port_rewrite = state.route_nonstandard_http_via_ferry
+            && instances
+                .iter()
+                .all(|inst| inst.protocol == Protocol::Http && inst.port != 80);
+
+        let ips: Vec<Ipv4Addr> = if use_direct && !needs_port_rewrite {
             let mut list = Vec::new();
             for inst in instances {
                 if let Ok(ip) = inst.host.parse::<Ipv4Addr>()
@@ -251,14 +276,18 @@ impl DynamicDnsRegistry {
             }
             list
         } else {
-            vec![self.ferry_ip]
+            vec![state.ferry_ip]
         };
 
         if ips.is_empty() {
             return DnsLookup::NotFound;
         }
 
-        let mode = if use_direct { "direct" } else { "ferry" };
+        let mode = if use_direct && !needs_port_rewrite {
+            "direct"
+        } else {
+            "ferry"
+        };
         let srvs = instances
             .iter()
             .map(|inst| (inst.port, format!("{}.{}", sanitize_label(&inst.node_id), self.zone)))
@@ -325,10 +354,23 @@ impl DynamicDnsRegistry {
             .filter(|s| s.healthy && matches!(s.protocol, Protocol::Http | Protocol::Https))
             .collect();
 
-        // 若请求带了端口且恰好命中节点上的某项 HTTP/HTTPS 服务，优先匹配该端口；
-        // 否则优先选 HTTP（如 8080 community-api），再选 HTTPS
+        // 若请求带了非 80 端口且恰好命中节点上的某项 HTTP/HTTPS 服务，优先匹配该端口；
+        // 否则优先选 welcome 门户页，再选 community-api，再选首个 HTTP/HTTPS 服务
         let chosen = requested_port
+            .filter(|&p| p != 80)
             .and_then(|p| http_svcs.iter().find(|s| s.port == p).copied())
+            .or_else(|| {
+                http_svcs
+                    .iter()
+                    .find(|s| s.service_name == "welcome")
+                    .copied()
+            })
+            .or_else(|| {
+                http_svcs
+                    .iter()
+                    .find(|s| s.service_name == "community-api")
+                    .copied()
+            })
             .or_else(|| {
                 http_svcs
                     .iter()

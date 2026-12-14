@@ -209,38 +209,56 @@ async fn render_apex_portal(reg: &DynamicDnsRegistry, port: Option<u16>) -> Resp
         Some(p) => format!(":{p}"),
     };
 
-    let rows = match reg.snapshot().await {
+    let body = match reg.snapshot().await {
         Some(snap) => {
-            let mut items = String::new();
+            let mut service_cards = String::new();
+            let mut node_rows = String::new();
             for n in &snap.nodes {
                 let node_host = format!("{}.{zone}{port_suffix}", n.node_id);
-                items.push_str(&format!(
-                    "<li><strong>{}</strong> ({}) → <a href=\"http://{node_host}/health\">http://{node_host}/health</a></li>",
+                node_rows.push_str(&format!(
+                    "<li><strong>{}</strong> (<code>{}</code>) → <a href=\"http://{node_host}/\">http://{node_host}/</a></li>",
                     n.node_id, n.campus_ip
                 ));
                 for s in &n.services {
-                    if s.healthy {
-                        let svc_host = format!("{}.{zone}{port_suffix}", s.service_name);
-                        items.push_str(&format!(
-                            "<li style=\"margin-left:18px;color:#94a3b8\">服务 <code>{}</code> ({}:{}) → <a href=\"http://{svc_host}/health\">http://{svc_host}/health</a></li>",
-                            s.service_name, s.protocol, s.port
-                        ));
+                    if !s.healthy || !matches!(s.protocol, proto::Protocol::Http | proto::Protocol::Https) {
+                        continue;
                     }
+                    let svc_host = format!("{}.{zone}{port_suffix}", s.service_name);
+                    let path = if s.service_name == "community-api" {
+                        "/health"
+                    } else {
+                        "/"
+                    };
+                    service_cards.push_str(&format!(
+                        "<a class=\"card\" href=\"http://{svc_host}{path}\"><div class=\"title\">{}</div><div class=\"url\">http://{svc_host}{path}</div><div class=\"meta\">{} · {}:{}</div></a>",
+                        s.service_name, n.node_id, s.protocol, s.port
+                    ));
                 }
             }
+            let mode_label = match snap.request_advice {
+                RequestAdvice::Direct => "校内直连",
+                RequestAdvice::Proxy => "WebVPN 校园通道",
+            };
             format!(
-                "<p>分组：<code>{}</code> · 出口 IP：<code>{}</code> · 当前模式：<code>{:?}</code></p><ul>{items}</ul>",
-                snap.group, snap.client_ip, snap.request_advice
+                "<p class=\"sub\">分组 <code>{}</code> · 出口 <code>{}</code> · 模式 <code>{mode_label}</code></p>\
+                 <div class=\"grid\">{service_cards}</div>\
+                 <h3>活跃边缘节点</h3><ul>{node_rows}</ul>",
+                snap.group, snap.client_ip
             )
         }
-        None => "<p>尚未从 Atlas 同步到任何活跃节点。</p>".to_string(),
+        None => "<p class=\"sub\">尚未从 Atlas 同步到任何活跃节点。</p>".to_string(),
     };
 
     Html(format!(
-        r#"<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>Charon · {zone}</title>
-<style>body{{margin:0;padding:32px;background:#0b1120;color:#eef2ff;font-family:-apple-system,sans-serif;line-height:1.7}}
+        r#"<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Charon · {zone}</title>
+<style>body{{margin:0;padding:32px 24px;background:#0b1120;color:#eef2ff;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;line-height:1.6}}
+.wrap{{max-width:860px;margin:0 auto}}h1{{margin:0 0 8px;font-size:26px}}.sub{{color:#94a3b8;margin-bottom:24px}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px;margin-bottom:28px}}
+.card{{display:block;padding:16px;border-radius:14px;background:#141d35;border:1px solid rgba(238,242,255,.1);text-decoration:none;color:inherit;transition:border-color .15s,transform .15s}}
+.card:hover{{border-color:#48d9cd;transform:translateY(-2px)}}.title{{font-weight:700;font-size:16px;margin-bottom:4px}}
+.url{{font-family:ui-monospace,monospace;font-size:12.5px;color:#48d9cd;word-break:break-all}}.meta{{font-size:12px;color:#94a3b8;margin-top:8px}}
 a{{color:#48d9cd}}code{{background:#141d35;padding:2px 6px;border-radius:6px;color:#ffce5d}}</style></head>
-<body><h1>Charon · 私有域名摆渡入口 ({zone})</h1>{rows}</body></html>"#
+<body><div class="wrap"><h1>XJTU Olympus · {zone}</h1>{body}</div></body></html>"#
     ))
     .into_response()
 }

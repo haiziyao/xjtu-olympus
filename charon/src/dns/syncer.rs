@@ -51,7 +51,8 @@ impl AtlasSyncer {
                 true
             }
             Ok(None) => {
-                debug!("Atlas 目录无变更 (304 Not Modified)");
+                self.registry.touch_freshness().await;
+                debug!("Atlas 目录无变更 (304 Not Modified)，已续期本地快照");
                 true
             }
             Err(err) => {

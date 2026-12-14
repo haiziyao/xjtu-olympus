@@ -9,14 +9,17 @@ pub mod error;
 pub mod platform;
 pub mod proxy;
 pub mod transport;
+pub mod user_config;
 
+pub use auth::{CaptchaChallenge, LoginOutcome};
 pub use client::CharonClient;
 pub use config::{
     CharonConfig, DEFAULT_ATLAS_URL, DEFAULT_DNS_PORT, DEFAULT_DNS_ZONE, DEFAULT_HTTP_PORT,
-    DEFAULT_WEBVPN_ORIGIN, DnsConfig,
+    DEFAULT_WEBVPN_ORIGIN, DnsConfig, FERRY_LOOPBACK_IP,
 };
 pub use dns::{AtlasSyncer, DynamicDnsRegistry, PrivateDnsServer};
 pub use error::CharonError;
 pub use proxy::{build_ferry_router, build_proxy_router};
 pub use transport::webvpn::{WEBVPN_KEY, decode_webvpn_url, encode_webvpn_url};
 pub use transport::{CharonRequest, CharonResponse, RouteChannel};
+pub use user_config::UserConfig;

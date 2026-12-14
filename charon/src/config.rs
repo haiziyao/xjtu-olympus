@@ -6,6 +6,7 @@ pub const DEFAULT_WEBVPN_ORIGIN: &str = "https://webvpn.xjtu.edu.cn";
 pub const DEFAULT_DNS_ZONE: &str = "hub.xjtu.cn";
 pub const DEFAULT_DNS_PORT: u16 = 15353;
 pub const DEFAULT_HTTP_PORT: u16 = 8080;
+pub const FERRY_LOOPBACK_IP: Ipv4Addr = Ipv4Addr::new(127, 0, 254, 1);
 
 #[derive(Debug, Clone)]
 pub struct DnsConfig {

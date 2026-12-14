@@ -1,4 +1,4 @@
-//! 西交统一身份认证（CAS）→ WebVPN 登录与会话校验。
+//! 西交统一身份认证（CAS）→ WebVPN 登录与会话校验（含图形验证码交互支持）。
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -14,6 +14,24 @@ use crate::error::CharonError;
 
 pub const CAS_ORIGIN: &str = "https://login.xjtu.edu.cn";
 const WEBVPN_USER_INFO_PATH: &str = "/user/info";
+
+/// CAS 触发图形验证码时携带的上下文，用于二次提交表单
+#[derive(Debug, Clone)]
+pub struct CaptchaChallenge {
+    pub landed_url: String,
+    pub execution: String,
+    pub mfa_state: String,
+    pub captcha_url: String,
+    pub image_bytes: Vec<u8>,
+    pub message: String,
+}
+
+/// 交互式登录结果（成功或需要输入图形验证码）
+#[derive(Debug)]
+pub enum LoginOutcome {
+    Success { username: String },
+    CaptchaRequired(CaptchaChallenge),
+}
 
 /// 校验当前 `reqwest::Client` 的 CookieJar 中是否持有有效的 WebVPN 会话，
 /// 有效时返回登录用户名。
@@ -53,13 +71,28 @@ pub async fn verify_webvpn_session(
         .ok_or(CharonError::WebVpnAuthRequired)
 }
 
-/// 使用西交 NetID + 密码登录统一身份认证并换取 WebVPN 会话，成功返回用户名。
+/// 非交互式登录封装（供 CLI/库直接调用）
 pub async fn login_webvpn(
     client: &Client,
     webvpn_origin: &str,
     username: &str,
     password: &str,
 ) -> Result<String, CharonError> {
+    match login_webvpn_interactive(client, webvpn_origin, username, password, None, "").await? {
+        LoginOutcome::Success { username } => Ok(username),
+        LoginOutcome::CaptchaRequired(_) => Err(CharonError::CaptchaRequired),
+    }
+}
+
+/// 交互式登录：支持首轮直登以及 CAS 触发图形验证码后的二次带码提交
+pub async fn login_webvpn_interactive(
+    client: &Client,
+    webvpn_origin: &str,
+    username: &str,
+    password: &str,
+    challenge: Option<&CaptchaChallenge>,
+    captcha_code: &str,
+) -> Result<LoginOutcome, CharonError> {
     let username = username.trim();
     if username.is_empty() || password.is_empty() {
         return Err(CharonError::LoginFailed("账号和密码不能为空".into()));
@@ -69,33 +102,142 @@ pub async fn login_webvpn(
     }
 
     let origin = webvpn_origin.trim_end_matches('/');
-    let service = format!("{origin}/login?cas_login=true");
-    let mut login_url = Url::parse(&format!("{CAS_ORIGIN}/cas/login"))
-        .map_err(|e| CharonError::InvalidUrl(e.to_string()))?;
-    login_url
-        .query_pairs_mut()
-        .append_pair("service", &service);
+    let device_id = derive_device_id(username);
 
-    // 1. 拉取 CAS 登录页（若 CookieJar 已有有效 CAS TGT，可能直接重定向完成登录）
-    let page_resp = client
-        .get(login_url.clone())
+    let (landed_url, execution, mfa_state, encrypted_password) = if let Some(ch) = challenge {
+        let url = Url::parse(&ch.landed_url)
+            .map_err(|e| CharonError::InvalidUrl(e.to_string()))?;
+        let encrypted = fetch_and_encrypt_password(client, password).await?;
+        let mfa = if ch.mfa_state.is_empty() {
+            detect_mfa(client, &url, username, &encrypted, &device_id)
+                .await
+                .unwrap_or_default()
+        } else {
+            ch.mfa_state.clone()
+        };
+        (url, ch.execution.clone(), mfa, encrypted)
+    } else {
+        let service = format!("{origin}/login?cas_login=true");
+        let mut login_url = Url::parse(&format!("{CAS_ORIGIN}/cas/login"))
+            .map_err(|e| CharonError::InvalidUrl(e.to_string()))?;
+        login_url
+            .query_pairs_mut()
+            .append_pair("service", &service);
+
+        let page_resp = client
+            .get(login_url.clone())
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|e| CharonError::LoginFailed(format!("访问 CAS 登录页失败: {e}")))?;
+
+        let landed_url = page_resp.url().clone();
+        if landed_url.origin().ascii_serialization() == origin && !is_login_url(&landed_url) {
+            let user = verify_webvpn_session(client, origin).await?;
+            return Ok(LoginOutcome::Success { username: user });
+        }
+
+        let html = page_resp
+            .text()
+            .await
+            .map_err(|e| CharonError::LoginFailed(format!("读取 CAS 登录页失败: {e}")))?;
+        let form = parse_cas_form(&html)?;
+
+        let encrypted = fetch_and_encrypt_password(client, password).await?;
+        let mfa_state = if form.mfa {
+            detect_mfa(client, &landed_url, username, &encrypted, &device_id).await?
+        } else {
+            String::new()
+        };
+
+        // 如果登录页本身已要求验证码且本次尚未填写，先拉取验证码返回给界面
+        if captcha_code.trim().is_empty() && page_requires_captcha(&html) {
+            let captcha_url = extract_captcha_url(&html, &landed_url);
+            let image_bytes = fetch_captcha_image(client, &captcha_url, &landed_url).await?;
+            return Ok(LoginOutcome::CaptchaRequired(CaptchaChallenge {
+                landed_url: landed_url.to_string(),
+                execution: form.execution,
+                mfa_state,
+                captcha_url,
+                image_bytes,
+                message: "请输入图形验证码后继续登录".into(),
+            }));
+        }
+
+        (landed_url, form.execution, mfa_state, encrypted)
+    };
+
+    let post_resp = client
+        .post(landed_url.clone())
+        .header(header::REFERER, landed_url.as_str())
         .timeout(Duration::from_secs(15))
+        .form(&[
+            ("username", username),
+            ("password", encrypted_password.as_str()),
+            ("execution", execution.as_str()),
+            ("_eventId", "submit"),
+            ("submit1", "Login1"),
+            ("fpVisitorId", device_id.as_str()),
+            ("currentMenu", "1"),
+            ("failN", if challenge.is_some() { "1" } else { "0" }),
+            ("captcha", captcha_code.trim()),
+            ("mfaState", mfa_state.as_str()),
+            ("geolocation", ""),
+            ("trustAgent", ""),
+        ])
         .send()
         .await
-        .map_err(|e| CharonError::LoginFailed(format!("访问 CAS 登录页失败: {e}")))?;
+        .map_err(|e| CharonError::LoginFailed(format!("提交登录表单失败: {e}")))?;
 
-    let landed_url = page_resp.url().clone();
-    if landed_url.origin().ascii_serialization() == origin && !is_login_url(&landed_url) {
-        return verify_webvpn_session(client, origin).await;
+    let final_url = post_resp.url().clone();
+    if final_url.origin().ascii_serialization() == CAS_ORIGIN {
+        let body = post_resp.text().await.unwrap_or_default();
+        let err = classify_cas_rejection(&body);
+        if matches!(err, CharonError::CaptchaRequired) {
+            let next_exec = parse_cas_form(&body)
+                .map(|f| f.execution)
+                .unwrap_or(execution);
+            let captcha_url = extract_captcha_url(&body, &final_url);
+            let image_bytes = fetch_captcha_image(client, &captcha_url, &final_url).await?;
+            let msg = if challenge.is_some() {
+                "验证码错误或已过期，请重新输入"
+            } else {
+                "交大认证触发安全校验，请输入图形验证码"
+            };
+            return Ok(LoginOutcome::CaptchaRequired(CaptchaChallenge {
+                landed_url: final_url.to_string(),
+                execution: next_exec,
+                mfa_state,
+                captcha_url,
+                image_bytes,
+                message: msg.into(),
+            }));
+        }
+        return Err(err);
     }
 
-    let html = page_resp
-        .text()
-        .await
-        .map_err(|e| CharonError::LoginFailed(format!("读取 CAS 登录页失败: {e}")))?;
-    let form = parse_cas_form(&html)?;
+    let user = verify_webvpn_session(client, origin).await?;
+    Ok(LoginOutcome::Success { username: user })
+}
 
-    // 2. 获取 CAS RSA 公钥并加密密码（__RSA__ + Base64(PKCS1v15)）
+/// 刷新当前验证码图片（保持同一 CookieJar 会话）
+pub async fn refresh_captcha_image(
+    client: &Client,
+    challenge: &CaptchaChallenge,
+) -> Result<Vec<u8>, CharonError> {
+    let referer = Url::parse(&challenge.landed_url)
+        .unwrap_or_else(|_| Url::parse(CAS_ORIGIN).unwrap());
+    let mut url = Url::parse(&challenge.captcha_url)
+        .unwrap_or_else(|_| Url::parse(&format!("{CAS_ORIGIN}/cas/captcha.jpg")).unwrap());
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    url.query_pairs_mut().append_pair("_t", &nonce.to_string());
+    fetch_captcha_image(client, url.as_str(), &referer).await
+}
+
+async fn fetch_and_encrypt_password(client: &Client, password: &str) -> Result<String, CharonError> {
     let pubkey_resp = client
         .get(format!("{CAS_ORIGIN}/cas/jwt/publicKey"))
         .timeout(Duration::from_secs(10))
@@ -112,56 +254,50 @@ pub async fn login_webvpn(
         .bytes()
         .await
         .map_err(|e| CharonError::LoginFailed(format!("读取 CAS 公钥失败: {e}")))?;
-    let encrypted_password = encrypt_cas_password(password, &pubkey_bytes)?;
+    encrypt_cas_password(password, &pubkey_bytes)
+}
 
-    // 固定稳定的设备指纹 ID（32 位十六进制）
-    let device_id = derive_device_id(username);
-
-    // 3. 如启用了 MFA 探测，先请求 /cas/mfa/detect 获取 mfaState
-    let mfa_state = if form.mfa {
-        detect_mfa(
-            client,
-            &landed_url,
-            username,
-            &encrypted_password,
-            &device_id,
-        )
-        .await?
-    } else {
-        String::new()
-    };
-
-    // 4. 提交 CAS 表单登录并跟随重定向至 WebVPN 回调页
-    let post_resp = client
-        .post(landed_url.clone())
-        .header(header::REFERER, landed_url.as_str())
-        .timeout(Duration::from_secs(15))
-        .form(&[
-            ("username", username),
-            ("password", encrypted_password.as_str()),
-            ("execution", form.execution.as_str()),
-            ("_eventId", "submit"),
-            ("submit1", "Login1"),
-            ("fpVisitorId", device_id.as_str()),
-            ("currentMenu", "1"),
-            ("failN", "0"),
-            ("captcha", ""),
-            ("mfaState", mfa_state.as_str()),
-            ("geolocation", ""),
-            ("trustAgent", ""),
-        ])
+async fn fetch_captcha_image(
+    client: &Client,
+    captcha_url: &str,
+    referer: &Url,
+) -> Result<Vec<u8>, CharonError> {
+    let resp = client
+        .get(captcha_url)
+        .header(header::REFERER, referer.as_str())
+        .timeout(Duration::from_secs(10))
         .send()
         .await
-        .map_err(|e| CharonError::LoginFailed(format!("提交登录表单失败: {e}")))?;
-
-    let final_url = post_resp.url().clone();
-    if final_url.origin().ascii_serialization() == CAS_ORIGIN {
-        let body = post_resp.text().await.unwrap_or_default();
-        return Err(classify_cas_rejection(&body));
+        .map_err(|e| CharonError::LoginFailed(format!("获取图形验证码失败: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(CharonError::LoginFailed(format!(
+            "获取图形验证码返回 HTTP {}",
+            resp.status()
+        )));
     }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| CharonError::LoginFailed(format!("读取图形验证码失败: {e}")))?;
+    Ok(bytes.to_vec())
+}
 
-    // 5. 最终通过 /user/info 校验 WebVPN 会话真实生效
-    verify_webvpn_session(client, origin).await
+fn page_requires_captcha(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    lower.contains("captcha.jpg") || lower.contains("kaptcha") || lower.contains("getcaptcha")
+}
+
+fn extract_captcha_url(html: &str, base_url: &Url) -> String {
+    static IMG_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)<img[^>]*src\s*=\s*["']([^"']*(?:captcha|kaptcha)[^"']*)["']"#).unwrap()
+    });
+    if let Some(cap) = IMG_RE.captures(html)
+        && let Some(m) = cap.get(1)
+        && let Ok(joined) = base_url.join(m.as_str())
+    {
+        return joined.to_string();
+    }
+    format!("{CAS_ORIGIN}/cas/captcha.jpg")
 }
 
 pub(crate) fn is_login_url(url: &Url) -> bool {
@@ -213,7 +349,7 @@ fn classify_cas_rejection(html: &str) -> CharonError {
     if html.contains("account-wrap") {
         return CharonError::LoginFailed("该账号存在多身份需选择，暂不支持自动登录".into());
     }
-    if html.contains("验证码") || html.contains("captcha") && html.contains("<img") {
+    if html.contains("验证码") || (html.to_ascii_lowercase().contains("captcha") && html.contains("<img")) {
         return CharonError::CaptchaRequired;
     }
     if html.contains("密码") {
@@ -334,6 +470,16 @@ mod tests {
         let form = parse_cas_form(html).unwrap();
         assert_eq!(form.execution, "e1s1");
         assert!(!form.mfa);
+    }
+
+    #[test]
+    fn extracts_captcha_url_from_html() {
+        let base = Url::parse("https://login.xjtu.edu.cn/cas/login").unwrap();
+        let html = r#"<img id="captchaImg" src="/cas/captcha.jpg?r=123">"#;
+        assert_eq!(
+            extract_captcha_url(html, &base),
+            "https://login.xjtu.edu.cn/cas/captcha.jpg?r=123"
+        );
     }
 
     #[test]
