@@ -19,8 +19,11 @@ fn shell_quote(s: &str) -> String {
 pub fn pick_available_ferry_ip() -> Ipv4Addr {
     for last in 1..=254u8 {
         let candidate = Ipv4Addr::new(127, 0, 254, last);
-        let addr = SocketAddr::from((candidate, 80));
-        if TcpStream::connect_timeout(&addr, Duration::from_millis(35)).is_err() {
+        let addr80 = SocketAddr::from((candidate, 80));
+        let addr443 = SocketAddr::from((candidate, 443));
+        if TcpStream::connect_timeout(&addr80, Duration::from_millis(30)).is_err()
+            && TcpStream::connect_timeout(&addr443, Duration::from_millis(30)).is_err()
+        {
             return candidate;
         }
     }
@@ -55,13 +58,24 @@ fn build_enable_shell_script(
     dns_port: u16,
     ferry_ip: Ipv4Addr,
     http_target_port: u16,
+    https_target_port: Option<u16>,
+    ca_cert_path: Option<&Path>,
     bridge_exe: &Path,
     owner_pid: u32,
     token_path: &Path,
 ) -> String {
     let mut lines = vec![build_install_dns_script(zone, dns_ip, dns_port)];
+    if let Some(ca_path) = ca_cert_path {
+        let ca = shell_quote(&ca_path.to_string_lossy());
+        lines.push(format!(
+            "if [ -d /usr/local/share/ca-certificates ] && command -v update-ca-certificates >/dev/null 2>&1; then cp {ca} /usr/local/share/ca-certificates/charon-local-root-ca.crt && update-ca-certificates >/dev/null 2>&1 || true; elif [ -d /etc/pki/ca-trust/source/anchors ] && command -v update-ca-trust >/dev/null 2>&1; then cp {ca} /etc/pki/ca-trust/source/anchors/charon-local-root-ca.crt && update-ca-trust extract >/dev/null 2>&1 || true; elif [ -d /etc/ca-certificates/trust-source/anchors ] && command -v trust >/dev/null 2>&1; then cp {ca} /etc/ca-certificates/trust-source/anchors/charon-local-root-ca.crt && trust extract-compat >/dev/null 2>&1 || true; fi"
+        ));
+    }
+    let https_arg = https_target_port
+        .map(|hp| format!(" --tcp {ferry_ip}:443 127.0.0.1:{hp}"))
+        .unwrap_or_default();
     lines.push(format!(
-        "nohup {} --internal-port-bridge {ferry_ip}:80 127.0.0.1:{http_target_port} {owner_pid} {} </dev/null >/dev/null 2>&1 &",
+        "nohup {} --internal-port-bridge {ferry_ip}:80 127.0.0.1:{http_target_port} {owner_pid} {}{https_arg} </dev/null >/dev/null 2>&1 &",
         shell_quote(&bridge_exe.to_string_lossy()),
         shell_quote(&token_path.to_string_lossy()),
     ));
@@ -72,6 +86,9 @@ fn build_cleanup_shell_script() -> String {
     [
         format!("resolvectl revert {DUMMY_IFACE} 2>/dev/null || true"),
         format!("ip link del {DUMMY_IFACE} 2>/dev/null || true"),
+        "if [ -f /usr/local/share/ca-certificates/charon-local-root-ca.crt ]; then rm -f /usr/local/share/ca-certificates/charon-local-root-ca.crt && update-ca-certificates --fresh >/dev/null 2>&1 || true; fi".to_string(),
+        "if [ -f /etc/pki/ca-trust/source/anchors/charon-local-root-ca.crt ]; then rm -f /etc/pki/ca-trust/source/anchors/charon-local-root-ca.crt && update-ca-trust extract >/dev/null 2>&1 || true; fi".to_string(),
+        "if [ -f /etc/ca-certificates/trust-source/anchors/charon-local-root-ca.crt ]; then rm -f /etc/ca-certificates/trust-source/anchors/charon-local-root-ca.crt && trust extract-compat >/dev/null 2>&1 || true; fi".to_string(),
     ]
     .join("\n")
 }
@@ -124,6 +141,8 @@ pub fn enable_campus_channel(
     dns_port: u16,
     ferry_ip: Ipv4Addr,
     http_target_port: u16,
+    https_target_port: Option<u16>,
+    ca_cert_path: Option<&Path>,
     bridge_exe: &Path,
     owner_pid: u32,
     token_path: &Path,
@@ -137,6 +156,8 @@ pub fn enable_campus_channel(
         dns_port,
         ferry_ip,
         http_target_port,
+        https_target_port,
+        ca_cert_path,
         bridge_exe,
         owner_pid,
         token_path,
@@ -144,7 +165,7 @@ pub fn enable_campus_channel(
     state::append_log(
         "INFO",
         &format!(
-            "Linux 开启校园通道: zone={zone}, dns={dns_ip}:{dns_port}, ferry={ferry_ip}:80 -> 127.0.0.1:{http_target_port}"
+            "Linux 开启校园通道: zone={zone}, dns={dns_ip}:{dns_port}, ferry={ferry_ip}:80 -> 127.0.0.1:{http_target_port}, https={https_target_port:?}"
         ),
     );
     run_linux_privileged(&script, allow_gui_prompt)
@@ -277,6 +298,8 @@ mod tests {
             15353,
             Ipv4Addr::new(127, 0, 254, 1),
             54321,
+            Some(54322),
+            Some(Path::new("/tmp/charon-root-ca.crt")),
             Path::new("/usr/local/bin/charon"),
             12345,
             Path::new("/tmp/charon.alive"),

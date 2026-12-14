@@ -38,6 +38,12 @@ rsa.workspace = true
 rand.workspace = true
 regex.workspace = true
 hickory-proto.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tower.workspace = true
 slint = { version = "1", optional = true, default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-femtovg", "renderer-software"] }
 
 [build-dependencies]

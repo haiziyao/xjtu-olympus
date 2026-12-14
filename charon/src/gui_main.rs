@@ -8,7 +8,7 @@ use std::time::Duration;
 use charon::{
     AtlasSyncer, CaptchaChallenge, CharonClient, CharonConfig, DEFAULT_DNS_PORT,
     DynamicDnsRegistry, FERRY_LOOPBACK_IP, LoginOutcome, PrivateDnsServer, UserConfig,
-    build_ferry_router, platform,
+    build_ferry_router, platform, tls,
 };
 use proto::RequestAdvice;
 use slint::ComponentHandle;
@@ -327,7 +327,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let active_portal_url = active_portal_url.clone();
 
             rt.spawn(async move {
-                // Step A: 内部 HTTP 摆渡绑定系统分配的绝对空闲端口 (127.0.0.1:0)，绝不与本地 8080 撞车
+                // Step A: 内部 HTTP / HTTPS 摆渡各绑定一个系统分配的绝对空闲端口 (127.0.0.1:0)，绝不与本地服务撞车
                 let http_listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await {
                     Ok(l) => l,
                     Err(err) => {
@@ -338,6 +338,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 };
                 let http_port = http_listener.local_addr().map(|a| a.port()).unwrap_or(0);
+
+                // Step A2: 生成/复用本机独立 Root CA 与 *.zone 叶子证书（仅限私有域名，零全局 MITM）
+                let zone_for_tls = cfg.dns.zone.clone();
+                let tls_ready = tokio::task::spawn_blocking(move || {
+                    let mat = tls::ensure_local_tls_material(&zone_for_tls)?;
+                    let srv_cfg = tls::build_rustls_server_config(&mat)?;
+                    Ok::<_, charon::CharonError>((mat, srv_cfg))
+                })
+                .await
+                .ok()
+                .and_then(|r| match r {
+                    Ok(v) => Some(v),
+                    Err(err) => {
+                        platform::state::append_log(
+                            "WARN",
+                            &format!("初始化本地 HTTPS 证书失败，将仅启用 HTTP: {err}"),
+                        );
+                        None
+                    }
+                });
+
+                let (https_listener, https_port, tls_server_cfg, ca_cert_path) =
+                    if let Some((mat, srv_cfg)) = tls_ready {
+                        match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await {
+                            Ok(l) => {
+                                let p = l.local_addr().map(|a| a.port()).unwrap_or(0);
+                                (Some(l), Some(p), Some(srv_cfg), Some(mat.ca_cert_path))
+                            }
+                            Err(err) => {
+                                platform::state::append_log(
+                                    "WARN",
+                                    &format!("绑定内部 HTTPS 空闲端口失败，将仅启用 HTTP: {err}"),
+                                );
+                                (None, None, None, None)
+                            }
+                        }
+                    } else {
+                        (None, None, None, None)
+                    };
 
                 // Step B: 私有 DNS 优先绑 15353，若冲突则自动回退系统分配空闲 UDP 端口
                 let dns_socket = match UdpSocket::bind((cfg.dns.listen_ip, DEFAULT_DNS_PORT)).await {
@@ -357,7 +396,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .map(|a| a.port())
                     .unwrap_or(DEFAULT_DNS_PORT);
 
-                // Step C: 自动探测 127.0.254.1..254 中 80 端口空闲的回环地址
+                // Step C: 自动探测 127.0.254.1..254 中 80/443 均空闲的回环地址
                 let ferry_ip = tokio::task::spawn_blocking(platform::pick_available_ferry_ip)
                     .await
                     .unwrap_or(FERRY_LOOPBACK_IP);
@@ -365,11 +404,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 platform::state::append_log(
                     "INFO",
                     &format!(
-                        "端口探测完成: dns=127.0.0.1:{dns_port}, internal_http=127.0.0.1:{http_port}, ferry_ip={ferry_ip}"
+                        "端口探测完成: dns=127.0.0.1:{dns_port}, internal_http=127.0.0.1:{http_port}, internal_https={https_port:?}, ferry_ip={ferry_ip}"
                     ),
                 );
 
-                // Step D: 单次管理员授权配置 Split DNS + 系统代理绕过 + <ferry_ip>:80 转发桥
+                // Step D: 单次管理员授权配置 Split DNS + 系统代理绕过 + 本地 Root CA 信任 + <ferry_ip>:80/443 转发桥
                 let zone_clone = cfg.dns.zone.clone();
                 let install_res = tokio::task::spawn_blocking(move || {
                     platform::enable_campus_channel(
@@ -378,6 +417,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         dns_port,
                         ferry_ip,
                         http_port,
+                        https_port,
+                        ca_cert_path.as_deref(),
                         &exe_path,
                         true,
                     )
@@ -392,7 +433,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
 
-                // Step E: 先把本地两层服务跑起来，再探活 <ferry_ip>:80 是否成功监听；若全局 80 被锁则自动优雅降级
+                // Step E: 先把本地两层服务（含 HTTPS 终结）跑起来，再探活 <ferry_ip>:80 / :443
                 let (tx, rx) = watch::channel(false);
                 *channel_shutdown.lock().unwrap() = Some(tx);
 
@@ -412,11 +453,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     client.clone(),
                 );
                 let mut rx_http = rx.clone();
+                let rx_https = rx.clone();
                 tokio::spawn(async move {
                     let _ = dns_server.run_with_socket(dns_socket, rx).await;
                 });
 
                 let app = build_ferry_router(client.clone(), registry.clone());
+                if let (Some(hl), Some(tcfg)) = (https_listener, tls_server_cfg) {
+                    let app_https = app.clone();
+                    tokio::spawn(async move {
+                        tls::serve_https_ferry(hl, app_https, tcfg, rx_https).await;
+                    });
+                }
+
                 let http_task = tokio::spawn(async move {
                     let _ = axum::serve(http_listener, app)
                         .with_graceful_shutdown(async move {
@@ -429,22 +478,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .await;
                 });
 
-                let mut bridge_ready = false;
+                let mut http_bridge_ready = false;
+                let mut https_bridge_ready = false;
                 for _ in 0..8 {
-                    if tokio::time::timeout(
-                        Duration::from_millis(120),
-                        TcpStream::connect((ferry_ip, 80)),
-                    )
-                    .await
-                    .is_ok_and(|r| r.is_ok())
+                    if !http_bridge_ready
+                        && tokio::time::timeout(
+                            Duration::from_millis(120),
+                            TcpStream::connect((ferry_ip, 80)),
+                        )
+                        .await
+                        .is_ok_and(|r| r.is_ok())
                     {
-                        bridge_ready = true;
+                        http_bridge_ready = true;
+                    }
+                    if https_port.is_some()
+                        && !https_bridge_ready
+                        && tokio::time::timeout(
+                            Duration::from_millis(120),
+                            TcpStream::connect((ferry_ip, 443)),
+                        )
+                        .await
+                        .is_ok_and(|r| r.is_ok())
+                    {
+                        https_bridge_ready = true;
+                    }
+                    if http_bridge_ready && (https_port.is_none() || https_bridge_ready) {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
 
-                let (portal_url, footer_msg) = if bridge_ready {
+                let (portal_url, footer_msg) = if https_bridge_ready {
+                    registry.set_ferry_mode(ferry_ip, true).await;
+                    platform::state::append_log(
+                        "INFO",
+                        &format!(
+                            "免端口 HTTPS/HTTP 通道已就绪: {ferry_ip}:443 -> {https_port:?}, {ferry_ip}:80 -> 127.0.0.1:{http_port}"
+                        ),
+                    );
+                    (
+                        format!("https://welcome.{}", cfg.dns.zone),
+                        format!("已就绪（HTTPS）：https://welcome.{}", cfg.dns.zone),
+                    )
+                } else if http_bridge_ready {
                     registry.set_ferry_mode(ferry_ip, true).await;
                     platform::state::append_log(
                         "INFO",
@@ -459,12 +535,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     platform::state::append_log(
                         "WARN",
                         &format!(
-                            "{ferry_ip}:80 未能接管（可能被全局 0.0.0.0:80 服务占用），已自动降级到 127.0.0.1:{http_port}"
+                            "{ferry_ip}:80/443 未能接管（可能被全局服务占用），已自动降级到 127.0.0.1:{http_port}"
                         ),
                     );
                     (
                         format!("http://welcome.{}:{http_port}", cfg.dns.zone),
-                        format!("80 端口被占，已降级为 :{http_port} 访问"),
+                        format!("80/443 端口被占，已降级为 :{http_port} 访问"),
                     )
                 };
                 *active_portal_url.lock().unwrap() = portal_url;

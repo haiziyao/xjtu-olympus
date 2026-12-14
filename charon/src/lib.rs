@@ -8,6 +8,7 @@ pub mod dns;
 pub mod error;
 pub mod platform;
 pub mod proxy;
+pub mod tls;
 pub mod transport;
 pub mod user_config;
 

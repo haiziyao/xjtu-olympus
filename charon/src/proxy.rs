@@ -10,6 +10,7 @@ use proto::RequestAdvice;
 use crate::client::CharonClient;
 use crate::dns::{DynamicDnsRegistry, HostTarget};
 use crate::error::CharonError;
+use crate::tls::IsHttps;
 use crate::transport::{CharonRequest, CharonResponse, webvpn::restore_webvpn_urls_in_text};
 
 #[derive(Clone)]
@@ -40,27 +41,37 @@ pub fn build_ferry_router(client: CharonClient, registry: DynamicDnsRegistry) ->
 }
 
 async fn handle_ferry_request(State(state): State<FerryState>, req: Request) -> Response {
+    let is_https = req.extensions().get::<IsHttps>().is_some_and(|v| v.0);
+    let zone_opt = state.registry.as_ref().map(|r| r.zone().to_string());
+
     // 0. 兜底拦截残余的 WrdVPN 相对路径（例如 /http/77726476...），直接 302 还原到原始地址
     if let Some(p_and_q) = req.uri().path_and_query().map(|pq| pq.as_str()) {
-        let restored = restore_webvpn_urls_in_text(p_and_q, &state.client.config().webvpn_origin);
+        let mut restored =
+            restore_webvpn_urls_in_text(p_and_q, &state.client.config().webvpn_origin);
         if restored != p_and_q
             && (restored.starts_with("http://") || restored.starts_with("https://"))
-            && let Ok(loc) = HeaderValue::from_str(&restored)
         {
-            return Response::builder()
-                .status(StatusCode::FOUND)
-                .header(header::LOCATION, loc)
-                .body(Body::empty())
-                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            if is_https && let Some(z) = &zone_opt {
+                restored = upgrade_zone_links_to_https(&restored, z);
+            }
+            if let Ok(loc) = HeaderValue::from_str(&restored) {
+                return Response::builder()
+                    .status(StatusCode::FOUND)
+                    .header(header::LOCATION, loc)
+                    .body(Body::empty())
+                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+            }
         }
     }
 
+    // 同时兼容 HTTP/1.1 的 Host 头与 HTTP/2 的 :authority 伪头
     let raw_host = req
         .headers()
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
+        .map(ToString::to_string)
+        .or_else(|| req.uri().authority().map(|a| a.as_str().to_string()))
+        .unwrap_or_default();
     let (host_name, host_port) = split_host_port(&raw_host);
 
     // 1. 优先按 Host 头匹配私有域名（Layer 2 透明路由）
@@ -68,14 +79,14 @@ async fn handle_ferry_request(State(state): State<FerryState>, req: Request) -> 
         && let Some(target) = reg.resolve_host(&host_name, host_port).await
     {
         return match target {
-            HostTarget::Apex => render_apex_portal(reg, host_port).await,
+            HostTarget::Apex => render_apex_portal(reg, host_port, is_https).await,
             HostTarget::Service { service_name } => {
                 let (charon_req, err) = extract_charon_request(req, None).await;
                 if let Some(e) = err {
                     return e;
                 }
                 match state.client.request_auto(&service_name, charon_req).await {
-                    Ok(resp) => to_axum_response(resp),
+                    Ok(resp) => to_axum_response(resp, is_https, zone_opt.as_deref()),
                     Err(err) => to_error_response(err),
                 }
             }
@@ -94,7 +105,7 @@ async fn handle_ferry_request(State(state): State<FerryState>, req: Request) -> 
                     .request_auto_instance(&instance, advice, charon_req)
                     .await
                 {
-                    Ok(resp) => to_axum_response(resp),
+                    Ok(resp) => to_axum_response(resp, is_https, zone_opt.as_deref()),
                     Err(err) => to_error_response(err),
                 }
             }
@@ -109,7 +120,7 @@ async fn handle_ferry_request(State(state): State<FerryState>, req: Request) -> 
         .or_else(|| (!uri_path.is_empty()).then_some((uri_path.clone(), String::new())))
     else {
         if let Some(reg) = &state.registry {
-            return render_apex_portal(reg, host_port).await;
+            return render_apex_portal(reg, host_port, is_https).await;
         }
         return (
             StatusCode::OK,
@@ -124,7 +135,7 @@ async fn handle_ferry_request(State(state): State<FerryState>, req: Request) -> 
     }
 
     match state.client.request_auto(&service, charon_req).await {
-        Ok(resp) => to_axum_response(resp),
+        Ok(resp) => to_axum_response(resp, is_https, zone_opt.as_deref()),
         Err(err) => to_error_response(err),
     }
 }
@@ -173,7 +184,33 @@ async fn extract_charon_request(
     (charon_req, None)
 }
 
-fn to_axum_response(resp: CharonResponse) -> Response {
+fn to_axum_response(mut resp: CharonResponse, is_https: bool, zone: Option<&str>) -> Response {
+    if is_https && let Some(z) = zone {
+        let mut is_text_web = false;
+        for (k, v) in &mut resp.headers {
+            if k.eq_ignore_ascii_case("location") {
+                *v = upgrade_zone_links_to_https(v, z);
+            } else if k.eq_ignore_ascii_case("content-type") {
+                let ct = v.to_ascii_lowercase();
+                if ct.contains("text/html")
+                    || ct.contains("application/xhtml")
+                    || ct.contains("javascript")
+                    || ct.contains("ecmascript")
+                    || ct.contains("text/css")
+                {
+                    is_text_web = true;
+                }
+            }
+        }
+        if is_text_web
+            && !resp.body.is_empty()
+            && let Ok(text) = std::str::from_utf8(&resp.body)
+        {
+            let upgraded = upgrade_zone_links_to_https(text, z);
+            resp.body = upgraded.into_bytes();
+        }
+    }
+
     let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut builder = Response::builder().status(status);
     if let Ok(ch) = HeaderValue::from_str(&resp.channel.to_string()) {
@@ -206,6 +243,42 @@ fn to_axum_response(resp: CharonResponse) -> Response {
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+/// 当请求经由 HTTPS 443 进入时，把文本里属于私有命名空间的 `http://<zone>` 与 `http://<sub.zone>` 自动升级为 `https://`，
+/// 避免站内跳转降级回 HTTP（绝不修改任何其他外部 `http://` 链接）。
+pub fn upgrade_zone_links_to_https(text: &str, zone: &str) -> String {
+    if !text.contains("http://") || !text.contains(zone) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut cursor = 0usize;
+
+    while let Some(rel) = text[cursor..].find("http://") {
+        let start = cursor + rel;
+        let host_start = start + "http://".len();
+        let host_len = text[host_start..]
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'.' || *b == b'-')
+            .count();
+        let host = &text[host_start..host_start + host_len];
+        let is_zone_host = host.eq_ignore_ascii_case(zone)
+            || host
+                .to_ascii_lowercase()
+                .ends_with(&format!(".{}", zone.to_ascii_lowercase()));
+
+        if is_zone_host {
+            out.push_str(&text[cursor..start]);
+            out.push_str("https://");
+            cursor = host_start;
+        } else {
+            out.push_str(&text[cursor..host_start]);
+            cursor = host_start;
+        }
+    }
+
+    out.push_str(&text[cursor..]);
+    out
+}
+
 fn to_error_response(err: CharonError) -> Response {
     match err {
         CharonError::WebVpnAuthRequired => (
@@ -217,10 +290,17 @@ fn to_error_response(err: CharonError) -> Response {
     }
 }
 
-async fn render_apex_portal(reg: &DynamicDnsRegistry, port: Option<u16>) -> Response {
+async fn render_apex_portal(
+    reg: &DynamicDnsRegistry,
+    port: Option<u16>,
+    is_https: bool,
+) -> Response {
     let zone = reg.zone();
+    let scheme = if is_https { "https" } else { "http" };
+    let default_port = if is_https { 443 } else { 80 };
     let port_suffix = match port {
-        Some(80) | None => String::new(),
+        Some(p) if p == default_port => String::new(),
+        None => String::new(),
         Some(p) => format!(":{p}"),
     };
 
@@ -231,7 +311,7 @@ async fn render_apex_portal(reg: &DynamicDnsRegistry, port: Option<u16>) -> Resp
             for n in &snap.nodes {
                 let node_host = format!("{}.{zone}{port_suffix}", n.node_id);
                 node_rows.push_str(&format!(
-                    "<li><strong>{}</strong> (<code>{}</code>) → <a href=\"http://{node_host}/\">http://{node_host}/</a></li>",
+                    "<li><strong>{}</strong> (<code>{}</code>) → <a href=\"{scheme}://{node_host}/\">{scheme}://{node_host}/</a></li>",
                     n.node_id, n.campus_ip
                 ));
                 for s in &n.services {
@@ -245,7 +325,7 @@ async fn render_apex_portal(reg: &DynamicDnsRegistry, port: Option<u16>) -> Resp
                         "/"
                     };
                     service_cards.push_str(&format!(
-                        "<a class=\"card\" href=\"http://{svc_host}{path}\"><div class=\"title\">{}</div><div class=\"url\">http://{svc_host}{path}</div><div class=\"meta\">{} · {}:{}</div></a>",
+                        "<a class=\"card\" href=\"{scheme}://{svc_host}{path}\"><div class=\"title\">{}</div><div class=\"url\">{scheme}://{svc_host}{path}</div><div class=\"meta\">{} · {}:{}</div></a>",
                         s.service_name, n.node_id, s.protocol, s.port
                     ));
                 }
@@ -286,4 +366,18 @@ fn split_host_port(host_header: &str) -> (String, Option<u16>) {
         return (h.to_ascii_lowercase(), Some(port));
     }
     (trimmed.to_ascii_lowercase(), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrades_only_private_zone_links_to_https() {
+        let html = r#"<a href="http://chat.hub.xjtu.cn">Chat</a><a href="http://hub.xjtu.cn/">Root</a><a href="http://example.com/a">Ext</a>"#;
+        let upgraded = upgrade_zone_links_to_https(html, "hub.xjtu.cn");
+        assert!(upgraded.contains("href=\"https://chat.hub.xjtu.cn\""));
+        assert!(upgraded.contains("href=\"https://hub.xjtu.cn/\""));
+        assert!(upgraded.contains("href=\"http://example.com/a\""));
+    }
 }

@@ -153,7 +153,7 @@ pub fn install_split_dns(
     }
 }
 
-/// 一键开启「校园通道」：局部 Split DNS + 系统代理绕过 + 免端口 80 转发桥（Windows 同步转发 UDP 53）
+/// 一键开启「校园通道」：局部 Split DNS + 系统代理绕过 + 本地 Root CA 信任 + 免端口 80/443 转发桥（Windows 同步转发 UDP 53）
 #[allow(clippy::too_many_arguments)]
 pub fn enable_campus_channel(
     zone: &str,
@@ -161,6 +161,8 @@ pub fn enable_campus_channel(
     dns_port: u16,
     ferry_ip: Ipv4Addr,
     http_target_port: u16,
+    https_target_port: Option<u16>,
+    ca_cert_path: Option<&Path>,
     bridge_exe: &Path,
     allow_gui_prompt: bool,
 ) -> Result<PathBuf, CharonError> {
@@ -197,6 +199,8 @@ pub fn enable_campus_channel(
                 dns_port,
                 ferry_ip,
                 http_target_port,
+                https_target_port,
+                ca_cert_path,
                 bridge_exe,
                 owner_pid,
                 &token_path,
@@ -211,6 +215,8 @@ pub fn enable_campus_channel(
                 dns_port,
                 ferry_ip,
                 http_target_port,
+                https_target_port,
+                ca_cert_path,
                 bridge_exe,
                 owner_pid,
                 &token_path,
@@ -226,6 +232,8 @@ pub fn enable_campus_channel(
                 dns_port,
                 ferry_ip,
                 http_target_port,
+                https_target_port,
+                ca_cert_path,
                 bridge_exe,
                 owner_pid,
                 &token_path,
@@ -240,6 +248,8 @@ pub fn enable_campus_channel(
                 dns_port,
                 ferry_ip,
                 http_target_port,
+                https_target_port,
+                ca_cert_path,
                 bridge_exe,
                 allow_gui_prompt,
             );
@@ -438,9 +448,9 @@ pub fn maybe_run_internal_port_bridge_from_args() -> Result<bool, CharonError> {
     if args.get(1).map(String::as_str) != Some("--internal-port-bridge") {
         return Ok(false);
     }
-    if args.len() != 6 && args.len() != 9 {
+    if args.len() < 6 {
         return Err(CharonError::PlatformDns(
-            "usage: --internal-port-bridge <tcp_listen> <tcp_target> <owner_pid> <token_path> [--udp <udp_listen> <udp_target>]"
+            "usage: --internal-port-bridge <tcp_listen> <tcp_target> <owner_pid> <token_path> [--tcp <listen> <target>] [--udp <listen> <target>]"
                 .into(),
         ));
     }
@@ -456,17 +466,39 @@ pub fn maybe_run_internal_port_bridge_from_args() -> Result<bool, CharonError> {
         .map_err(|e| CharonError::PlatformDns(format!("无效 owner_pid: {e}")))?;
     let token_path = PathBuf::from(&args[5]);
 
-    let udp_bridge = if args.len() == 9 && args[6] == "--udp" {
-        let u_listen: SocketAddr = args[7]
-            .parse()
-            .map_err(|e| CharonError::PlatformDns(format!("无效 UDP 监听地址: {e}")))?;
-        let u_target: SocketAddr = args[8]
-            .parse()
-            .map_err(|e| CharonError::PlatformDns(format!("无效 UDP 目标地址: {e}")))?;
-        Some((u_listen, u_target))
-    } else {
-        None
-    };
+    let mut tcp_bridges = vec![(listen, target)];
+    let mut udp_bridge = None;
+
+    let mut idx = 6usize;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--tcp" if idx + 2 < args.len() => {
+                let l: SocketAddr = args[idx + 1]
+                    .parse()
+                    .map_err(|e| CharonError::PlatformDns(format!("无效额外 TCP 监听地址: {e}")))?;
+                let t: SocketAddr = args[idx + 2]
+                    .parse()
+                    .map_err(|e| CharonError::PlatformDns(format!("无效额外 TCP 目标地址: {e}")))?;
+                tcp_bridges.push((l, t));
+                idx += 3;
+            }
+            "--udp" if idx + 2 < args.len() => {
+                let u_listen: SocketAddr = args[idx + 1]
+                    .parse()
+                    .map_err(|e| CharonError::PlatformDns(format!("无效 UDP 监听地址: {e}")))?;
+                let u_target: SocketAddr = args[idx + 2]
+                    .parse()
+                    .map_err(|e| CharonError::PlatformDns(format!("无效 UDP 目标地址: {e}")))?;
+                udp_bridge = Some((u_listen, u_target));
+                idx += 3;
+            }
+            other => {
+                return Err(CharonError::PlatformDns(format!(
+                    "无法识别的桥接参数: {other}"
+                )));
+            }
+        }
+    }
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -474,23 +506,27 @@ pub fn maybe_run_internal_port_bridge_from_args() -> Result<bool, CharonError> {
         .map_err(|e| CharonError::PlatformDns(format!("创建桥接运行时失败: {e}")))?;
 
     rt.block_on(run_internal_port_bridge(
-        listen, target, owner_pid, token_path, udp_bridge,
+        tcp_bridges,
+        owner_pid,
+        token_path,
+        udp_bridge,
     ))?;
     Ok(true)
 }
 
-/// 轻量级单线程回环转发桥（TCP 80 -> 本地摆渡端口，及可选 UDP 53 -> 本地私有 DNS；含父进程看门狗）
+/// 轻量级单线程回环转发桥（支持 TCP 80 / TCP 443 -> 本地摆渡端口，及可选 UDP 53 -> 本地私有 DNS；含父进程看门狗）
 pub async fn run_internal_port_bridge(
-    listen: SocketAddr,
-    target: SocketAddr,
+    tcp_bridges: Vec<(SocketAddr, SocketAddr)>,
     owner_pid: u32,
     token_path: PathBuf,
     udp_bridge: Option<(SocketAddr, SocketAddr)>,
 ) -> Result<(), CharonError> {
-    if !listen.ip().is_loopback() || !target.ip().is_loopback() {
-        return Err(CharonError::PlatformDns(
-            "安全拒绝：端口桥接仅允许绑定与转发到回环地址".into(),
-        ));
+    for (listen, target) in &tcp_bridges {
+        if !listen.ip().is_loopback() || !target.ip().is_loopback() {
+            return Err(CharonError::PlatformDns(
+                "安全拒绝：TCP 端口桥接仅允许绑定与转发到回环地址".into(),
+            ));
+        }
     }
     if let Some((ul, ut)) = udp_bridge
         && (!ul.ip().is_loopback() || !ut.ip().is_loopback())
@@ -500,22 +536,42 @@ pub async fn run_internal_port_bridge(
         ));
     }
 
-    let tcp_listener = TcpListener::bind(listen).await.ok();
-    if tcp_listener.is_some() {
-        state::append_log(
-            "INFO",
-            &format!("TCP 端口桥接已监听 {listen} -> {target} (owner_pid={owner_pid})"),
-        );
-    } else {
-        state::append_log(
-            "WARN",
-            &format!("TCP 端口桥接未能绑定 {listen}（可能被全局 80 端口占用）"),
-        );
+    let mut bound_any = false;
+    for (listen, target) in tcp_bridges {
+        match TcpListener::bind(listen).await {
+            Ok(listener) => {
+                bound_any = true;
+                state::append_log(
+                    "INFO",
+                    &format!("TCP 端口桥接已监听 {listen} -> {target} (owner_pid={owner_pid})"),
+                );
+                tokio::spawn(async move {
+                    loop {
+                        let Ok((mut inbound, _)) = listener.accept().await else {
+                            break;
+                        };
+                        tokio::spawn(async move {
+                            if let Ok(mut outbound) = TcpStream::connect(target).await {
+                                let _ =
+                                    tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                            }
+                        });
+                    }
+                });
+            }
+            Err(err) => {
+                state::append_log(
+                    "WARN",
+                    &format!("TCP 端口桥接未能绑定 {listen}（可能被本机服务占用）: {err}"),
+                );
+            }
+        }
     }
 
     if let Some((u_listen, u_target)) = udp_bridge {
         match UdpSocket::bind(u_listen).await {
             Ok(sock) => {
+                bound_any = true;
                 state::append_log(
                     "INFO",
                     &format!("UDP DNS 桥接已监听 {u_listen} -> {u_target}"),
@@ -553,33 +609,15 @@ pub async fn run_internal_port_bridge(
         }
     }
 
-    if tcp_listener.is_none() && udp_bridge.is_none() {
-        return Err(CharonError::PlatformDns(format!("绑定 {listen} 失败")));
+    if !bound_any {
+        return Err(CharonError::PlatformDns("未能绑定任何桥接端口".into()));
     }
 
     let mut check_tick = tokio::time::interval(Duration::from_millis(500));
     loop {
-        tokio::select! {
-            _ = check_tick.tick() => {
-                if !token_path.exists() || !is_pid_alive(owner_pid) {
-                    break;
-                }
-            }
-            accepted = async {
-                match &tcp_listener {
-                    Some(l) => l.accept().await.ok(),
-                    None => std::future::pending().await,
-                }
-            } => {
-                let Some((mut inbound, _)) = accepted else {
-                    continue;
-                };
-                tokio::spawn(async move {
-                    if let Ok(mut outbound) = TcpStream::connect(target).await {
-                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
-                    }
-                });
-            }
+        check_tick.tick().await;
+        if !token_path.exists() || !is_pid_alive(owner_pid) {
+            break;
         }
     }
     Ok(())

@@ -8,6 +8,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use crate::config::FERRY_LOOPBACK_IP;
 use crate::error::CharonError;
 use crate::platform::{SplitDnsStatus, state, validate_zone_name};
+use crate::tls::LOCAL_CA_COMMON_NAME;
 
 pub const NRPT_SENTINEL: &str = "Managed by XJTU-Olympus Charon";
 const AUTOSTART_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -28,8 +29,11 @@ fn encode_ps_utf16le(script: &str) -> String {
 pub fn pick_available_ferry_ip() -> Ipv4Addr {
     for last in 1..=254u8 {
         let candidate = Ipv4Addr::new(127, 0, 254, last);
-        let addr = SocketAddr::from((candidate, 80));
-        if TcpStream::connect_timeout(&addr, Duration::from_millis(35)).is_err() {
+        let addr80 = SocketAddr::from((candidate, 80));
+        let addr443 = SocketAddr::from((candidate, 443));
+        if TcpStream::connect_timeout(&addr80, Duration::from_millis(30)).is_err()
+            && TcpStream::connect_timeout(&addr443, Duration::from_millis(30)).is_err()
+        {
             return candidate;
         }
     }
@@ -90,28 +94,56 @@ fn build_enable_ps_script(
     dns_port: u16,
     ferry_ip: Ipv4Addr,
     http_target_port: u16,
+    https_target_port: Option<u16>,
+    ca_cert_path: Option<&Path>,
     bridge_exe: &Path,
     owner_pid: u32,
     token_path: &Path,
 ) -> String {
     let nrpt = build_install_nrpt_ps(zone, ferry_ip);
+    let ca_block = if let Some(ca_path) = ca_cert_path {
+        let cn = ps_quote(&format!("*{LOCAL_CA_COMMON_NAME}*"));
+        let ca = ps_quote(&ca_path.to_string_lossy());
+        format!(
+            "\nGet-ChildItem Cert:\\LocalMachine\\Root | Where-Object {{ $_.Subject -like {cn} }} | Remove-Item -ErrorAction SilentlyContinue\ncertutil -addstore -f Root {ca} | Out-Null"
+        )
+    } else {
+        String::new()
+    };
     let exe = ps_quote(&bridge_exe.to_string_lossy());
     let tok = ps_quote(&token_path.to_string_lossy());
     let tcp_listen = ps_quote(&format!("{ferry_ip}:80"));
     let tcp_target = ps_quote(&format!("127.0.0.1:{http_target_port}"));
-    let udp_listen = ps_quote(&format!("{ferry_ip}:53"));
-    let udp_target = ps_quote(&format!("127.0.0.1:{dns_port}"));
+    let mut arg_list = vec![
+        "'--internal-port-bridge'".to_string(),
+        tcp_listen,
+        tcp_target,
+        format!("'{owner_pid}'"),
+        tok,
+    ];
+    if let Some(hp) = https_target_port {
+        arg_list.push("'--tcp'".to_string());
+        arg_list.push(ps_quote(&format!("{ferry_ip}:443")));
+        arg_list.push(ps_quote(&format!("127.0.0.1:{hp}")));
+    }
+    arg_list.push("'--udp'".to_string());
+    arg_list.push(ps_quote(&format!("{ferry_ip}:53")));
+    arg_list.push(ps_quote(&format!("127.0.0.1:{dns_port}")));
+
     format!(
-        r#"{nrpt}
-Start-Process -FilePath {exe} -WindowStyle Hidden -ArgumentList @('--internal-port-bridge', {tcp_listen}, {tcp_target}, '{owner_pid}', {tok}, '--udp', {udp_listen}, {udp_target})"#
+        r#"{nrpt}{ca_block}
+Start-Process -FilePath {exe} -WindowStyle Hidden -ArgumentList @({args})"#,
+        args = arg_list.join(", ")
     )
 }
 
 fn build_cleanup_nrpt_ps() -> String {
     format!(
         r#"Get-DnsClientNrptRule | Where-Object {{ $_.Comment -eq {sentinel} }} | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue
+Get-ChildItem Cert:\LocalMachine\Root | Where-Object {{ $_.Subject -like {cn} }} | Remove-Item -ErrorAction SilentlyContinue
 Clear-DnsClientCache"#,
         sentinel = ps_quote(NRPT_SENTINEL),
+        cn = ps_quote(&format!("*{LOCAL_CA_COMMON_NAME}*")),
     )
 }
 
@@ -157,6 +189,8 @@ pub fn enable_campus_channel(
     dns_port: u16,
     ferry_ip: Ipv4Addr,
     http_target_port: u16,
+    https_target_port: Option<u16>,
+    ca_cert_path: Option<&Path>,
     bridge_exe: &Path,
     owner_pid: u32,
     token_path: &Path,
@@ -173,6 +207,8 @@ pub fn enable_campus_channel(
         dns_port,
         ferry_ip,
         http_target_port,
+        https_target_port,
+        ca_cert_path,
         bridge_exe,
         owner_pid,
         token_path,
@@ -180,7 +216,7 @@ pub fn enable_campus_channel(
     state::append_log(
         "INFO",
         &format!(
-            "Windows 开启校园通道: zone={zone}, nrpt={ferry_ip}:53 -> 127.0.0.1:{dns_port}, ferry={ferry_ip}:80 -> 127.0.0.1:{http_target_port}"
+            "Windows 开启校园通道: zone={zone}, nrpt={ferry_ip}:53 -> 127.0.0.1:{dns_port}, ferry={ferry_ip}:80 -> 127.0.0.1:{http_target_port}, https={https_target_port:?}"
         ),
     );
     run_elevated_powershell(&script, allow_gui_prompt)

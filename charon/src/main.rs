@@ -7,7 +7,7 @@ use charon::{
     AtlasSyncer, CharonClient, CharonConfig, CharonRequest, DEFAULT_ATLAS_URL, DEFAULT_DNS_PORT,
     DEFAULT_DNS_ZONE, DEFAULT_HTTP_PORT, DEFAULT_WEBVPN_ORIGIN, DynamicDnsRegistry,
     PrivateDnsServer, UserConfig, build_ferry_router, decode_webvpn_url, encode_webvpn_url,
-    platform, user_config,
+    platform, tls, user_config,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use proto::Protocol;
@@ -166,6 +166,7 @@ fn print_banner(
     atlas: &str,
     group: &str,
     ferry_portless: Option<Ipv4Addr>,
+    https_ready: bool,
 ) {
     println!(
         "\x1b[35m{BANNER}\x1b[0m :: XJTU Olympus (Headless Service) ::  \x1b[36m(charon v{})\x1b[0m",
@@ -173,7 +174,11 @@ fn print_banner(
     );
     println!("  Layer 1 Private DNS : udp://127.0.0.1:{dns_port}  (*.{zone})");
     if let Some(ip) = ferry_portless {
-        println!("  Layer 2 Host Ferry  : http://{ip}:80 -> http://{listen}  (http://welcome.{zone})");
+        if https_ready {
+            println!("  Layer 2 Host Ferry  : https://{ip}:443 & http://{ip}:80  (https://welcome.{zone})");
+        } else {
+            println!("  Layer 2 Host Ferry  : http://{ip}:80 -> http://{listen}  (http://welcome.{zone})");
+        }
     } else {
         println!("  Layer 2 Host Ferry  : http://{listen}  (e.g. http://welcome.{zone}:8080/)");
     }
@@ -401,16 +406,53 @@ WantedBy=multi-user.target"#
                 }
             });
 
+            let app = build_ferry_router(client, registry.clone());
+
             let mut portless_ip = None;
+            let mut https_ready = false;
             if manage_channel {
                 let exe = std::env::current_exe().context("无法获取 charon 可执行文件路径")?;
                 let ferry_ip = platform::pick_available_ferry_ip();
+
+                let tls_setup = match tls::ensure_local_tls_material(&cfg.dns.zone).and_then(
+                    |mat| {
+                        Ok((
+                            mat.ca_cert_path.clone(),
+                            tls::build_rustls_server_config(&mat)?,
+                        ))
+                    },
+                ) {
+                    Ok((ca_path, srv_cfg)) => match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await {
+                        Ok(hl) => {
+                            let hp = hl.local_addr().map(|a| a.port()).unwrap_or(0);
+                            let app_https = app.clone();
+                            let rx_https = shutdown_rx.clone();
+                            tokio::spawn(async move {
+                                tls::serve_https_ferry(hl, app_https, srv_cfg, rx_https).await;
+                            });
+                            Some((hp, ca_path))
+                        }
+                        Err(err) => {
+                            warn!(error = %err, "绑定内部 HTTPS 端口失败，仅启用 HTTP");
+                            None
+                        }
+                    },
+                    Err(err) => {
+                        warn!(error = %err, "生成本地 HTTPS 证书失败，仅启用 HTTP");
+                        None
+                    }
+                };
+
+                let https_port = tls_setup.as_ref().map(|(p, _)| *p);
+                let ca_cert_path = tls_setup.as_ref().map(|(_, p)| p.as_path());
                 platform::enable_campus_channel(
                     &cfg.dns.zone,
                     Ipv4Addr::LOCALHOST,
                     actual_dns_port,
                     ferry_ip,
                     actual_http_addr.port(),
+                    https_port,
+                    ca_cert_path,
                     &exe,
                     false,
                 )?;
@@ -421,19 +463,33 @@ WantedBy=multi-user.target"#
                 );
                 let mut ready = false;
                 for _ in 0..8 {
-                    if tokio::time::timeout(
-                        Duration::from_millis(120),
-                        TcpStream::connect((ferry_ip, 80)),
-                    )
-                    .await
-                    .is_ok_and(|r| r.is_ok())
+                    if !ready
+                        && tokio::time::timeout(
+                            Duration::from_millis(120),
+                            TcpStream::connect((ferry_ip, 80)),
+                        )
+                        .await
+                        .is_ok_and(|r| r.is_ok())
                     {
                         ready = true;
+                    }
+                    if https_port.is_some()
+                        && !https_ready
+                        && tokio::time::timeout(
+                            Duration::from_millis(120),
+                            TcpStream::connect((ferry_ip, 443)),
+                        )
+                        .await
+                        .is_ok_and(|r| r.is_ok())
+                    {
+                        https_ready = true;
+                    }
+                    if ready && (https_port.is_none() || https_ready) {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                if ready {
+                if ready || https_ready {
                     registry.set_ferry_mode(ferry_ip, true).await;
                     portless_ip = Some(ferry_ip);
                 } else {
@@ -441,12 +497,11 @@ WantedBy=multi-user.target"#
                     warn!(
                         ferry_ip = %ferry_ip,
                         http_port = actual_http_addr.port(),
-                        "80 端口桥接未就绪，自动降级为带端口访问"
+                        "80/443 端口桥接未就绪，自动降级为带端口访问"
                     );
                 }
             }
 
-            let app = build_ferry_router(client, registry);
             print_banner(
                 &cfg.dns.zone,
                 actual_dns_port,
@@ -454,6 +509,7 @@ WantedBy=multi-user.target"#
                 &atlas_url,
                 &group,
                 portless_ip,
+                https_ready,
             );
             info!(
                 listen = %actual_http_addr,

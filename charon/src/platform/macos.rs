@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::config::FERRY_LOOPBACK_IP;
 use crate::error::CharonError;
 use crate::platform::{SplitDnsStatus, state, validate_zone_name};
+use crate::tls::LOCAL_CA_COMMON_NAME;
 
 pub const SENTINEL: &str = "# Managed by XJTU-Olympus Charon";
 const LAUNCH_AGENT_LABEL: &str = "cn.xjtu-launcher.charon";
@@ -25,12 +26,15 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// 自动探测 `127.0.254.1` ~ `127.0.254.254` 中 80 端口未被占用的专属回环 IP
+/// 自动探测 `127.0.254.1` ~ `127.0.254.254` 中 80 与 443 端口均未被占用的专属回环 IP
 pub fn pick_available_ferry_ip() -> Ipv4Addr {
     for last in 1..=254u8 {
         let candidate = Ipv4Addr::new(127, 0, 254, last);
-        let addr = SocketAddr::from((candidate, 80));
-        if TcpStream::connect_timeout(&addr, Duration::from_millis(35)).is_err() {
+        let addr80 = SocketAddr::from((candidate, 80));
+        let addr443 = SocketAddr::from((candidate, 443));
+        if TcpStream::connect_timeout(&addr80, Duration::from_millis(30)).is_err()
+            && TcpStream::connect_timeout(&addr443, Duration::from_millis(30)).is_err()
+        {
             return candidate;
         }
     }
@@ -279,6 +283,8 @@ fn build_enable_shell_script(
     dns_port: u16,
     ferry_ip: Ipv4Addr,
     http_target_port: u16,
+    https_target_port: Option<u16>,
+    ca_cert_path: Option<&Path>,
     bridge_exe: &Path,
     owner_pid: u32,
     token_path: &Path,
@@ -287,16 +293,30 @@ fn build_enable_shell_script(
     let mut lines = vec![format!(
         "mkdir -p /etc/resolver && printf '{SENTINEL}\\nnameserver {dns_ip}\\nport {dns_port}\\ntimeout 2\\n' > /etc/resolver/{zone}"
     )];
+    if let Some(ca_path) = ca_cert_path {
+        let cn = shell_quote(LOCAL_CA_COMMON_NAME);
+        let ca = shell_quote(&ca_path.to_string_lossy());
+        lines.push(format!(
+            "security delete-certificate -c {cn} /Library/Keychains/System.keychain 2>/dev/null || true"
+        ));
+        lines.push(format!(
+            "security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain {ca}"
+        ));
+    }
     lines.push(format!("ifconfig lo0 alias {ferry_ip} up"));
     // 通过 launchctl submit 提交为非持久化内存任务，避免 osascript 退出时回收后台子进程；重启自动消失
     lines.push(format!(
         "launchctl remove {BRIDGE_LAUNCHD_LABEL} 2>/dev/null || true"
     ));
-    lines.push(format!(
+    let mut bridge_cmd = format!(
         "launchctl submit -l {BRIDGE_LAUNCHD_LABEL} -- {} --internal-port-bridge {ferry_ip}:80 127.0.0.1:{http_target_port} {owner_pid} {}",
         shell_quote(&bridge_exe.to_string_lossy()),
         shell_quote(&token_path.to_string_lossy()),
-    ));
+    );
+    if let Some(hp) = https_target_port {
+        bridge_cmd.push_str(&format!(" --tcp {ferry_ip}:443 127.0.0.1:{hp}"));
+    }
+    lines.push(bridge_cmd);
     lines.extend(bypass_cmds.iter().cloned());
     lines.push("dscacheutil -flushcache".to_string());
     lines.join("\n")
@@ -312,6 +332,10 @@ fn build_cleanup_shell_script(
     if has_managed_resolver {
         lines.push(format!("rm -f /etc/resolver/{zone}"));
     }
+    let cn = shell_quote(LOCAL_CA_COMMON_NAME);
+    lines.push(format!(
+        "security delete-certificate -c {cn} /Library/Keychains/System.keychain 2>/dev/null || true"
+    ));
     lines.extend(bypass_cmds.iter().cloned());
     if let Some(ip) = remove_alias_ip {
         lines.push(format!(
@@ -393,7 +417,7 @@ pub fn install(
     )))
 }
 
-/// 一键启用「校园通道」：Split DNS + macOS 系统代理绕过 + 专用回环 `<ferry_ip>:80` 免端口转发
+/// 一键启用「校园通道」：Split DNS + 系统代理绕过 + 本地 Root CA 信任 + 专用回环 `<ferry_ip>:80/443` 免端口转发
 #[allow(clippy::too_many_arguments)]
 pub fn enable_campus_channel(
     zone: &str,
@@ -401,6 +425,8 @@ pub fn enable_campus_channel(
     dns_port: u16,
     ferry_ip: Ipv4Addr,
     http_target_port: u16,
+    https_target_port: Option<u16>,
+    ca_cert_path: Option<&Path>,
     bridge_exe: &Path,
     owner_pid: u32,
     token_path: &Path,
@@ -423,6 +449,8 @@ pub fn enable_campus_channel(
         dns_port,
         ferry_ip,
         http_target_port,
+        https_target_port,
+        ca_cert_path,
         bridge_exe,
         owner_pid,
         token_path,
@@ -431,7 +459,7 @@ pub fn enable_campus_channel(
     state::append_log(
         "INFO",
         &format!(
-            "准备开启校园通道: zone={zone}, dns={dns_ip}:{dns_port}, ferry={ferry_ip}:80 -> 127.0.0.1:{http_target_port}"
+            "准备开启校园通道: zone={zone}, dns={dns_ip}:{dns_port}, ferry={ferry_ip}:80 -> 127.0.0.1:{http_target_port}, https={https_target_port:?}"
         ),
     );
 
@@ -619,6 +647,8 @@ mod tests {
             15353,
             Ipv4Addr::new(127, 0, 254, 1),
             54321,
+            Some(54322),
+            Some(Path::new("/tmp/charon-root-ca.crt")),
             Path::new("/tmp/charon-gui"),
             99999,
             Path::new("/tmp/charon-bridge.alive"),
