@@ -1,14 +1,20 @@
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
+
 pub mod state;
 
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
 use crate::config::FERRY_LOOPBACK_IP;
 use crate::error::CharonError;
@@ -48,7 +54,15 @@ pub fn pick_available_ferry_ip() -> Ipv4Addr {
     {
         macos::pick_available_ferry_ip()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::pick_available_ferry_ip()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::pick_available_ferry_ip()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         FERRY_LOOPBACK_IP
     }
@@ -60,14 +74,22 @@ pub fn split_dns_status(zone: &str) -> Result<SplitDnsStatus, CharonError> {
     {
         macos::status(zone)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::status(zone)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::status(zone)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         Ok(SplitDnsStatus {
             backend: "unsupported".to_string(),
             zone: zone.to_string(),
             installed: false,
             managed_by_charon: false,
-            detail: "当前平台暂未实现自动 Split DNS，请先手动测试本地 UDP DNS".to_string(),
+            detail: "当前平台暂未实现自动 Split DNS".to_string(),
         })
     }
 }
@@ -95,12 +117,20 @@ pub fn install_split_dns(
     };
     let _ = state::save_state(&st);
 
-    let res = {
+    let res: Result<Vec<String>, CharonError> = {
         #[cfg(target_os = "macos")]
         {
             macos::install(zone, ip, port, allow_gui_prompt)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        {
+            linux::install(zone, ip, port, allow_gui_prompt).map(|()| Vec::new())
+        }
+        #[cfg(target_os = "windows")]
+        {
+            windows::install(zone, ip, port, allow_gui_prompt).map(|()| Vec::new())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = (ip, port, allow_gui_prompt);
             Err(CharonError::PlatformDns(
@@ -123,7 +153,7 @@ pub fn install_split_dns(
     }
 }
 
-/// 一键开启「校园通道」：局部 Split DNS + 系统代理绕过 + 免端口 80 转发桥
+/// 一键开启「校园通道」：局部 Split DNS + 系统代理绕过 + 免端口 80 转发桥（Windows 同步转发 UDP 53）
 #[allow(clippy::too_many_arguments)]
 pub fn enable_campus_channel(
     zone: &str,
@@ -158,7 +188,7 @@ pub fn enable_campus_channel(
     };
     let _ = state::save_state(&st);
 
-    let res = {
+    let res: Result<Vec<String>, CharonError> = {
         #[cfg(target_os = "macos")]
         {
             macos::enable_campus_channel(
@@ -173,7 +203,37 @@ pub fn enable_campus_channel(
                 allow_gui_prompt,
             )
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        {
+            linux::enable_campus_channel(
+                zone,
+                dns_ip,
+                dns_port,
+                ferry_ip,
+                http_target_port,
+                bridge_exe,
+                owner_pid,
+                &token_path,
+                allow_gui_prompt,
+            )
+            .map(|()| Vec::new())
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = dns_ip;
+            windows::enable_campus_channel(
+                zone,
+                dns_port,
+                ferry_ip,
+                http_target_port,
+                bridge_exe,
+                owner_pid,
+                &token_path,
+                allow_gui_prompt,
+            )
+            .map(|()| Vec::new())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = (
                 dns_ip,
@@ -236,7 +296,17 @@ pub fn cleanup_split_dns(zone: &str, allow_gui_prompt: bool) -> Result<(), Charo
                 allow_gui_prompt,
             )
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        {
+            let _ = (saved_services, saved_ferry_ip, had_bridge);
+            linux::cleanup(zone, allow_gui_prompt)
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = (saved_services, had_bridge);
+            windows::cleanup(zone, saved_ferry_ip, allow_gui_prompt)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = (saved_services, saved_ferry_ip, had_bridge, allow_gui_prompt);
             Ok(())
@@ -249,7 +319,7 @@ pub fn cleanup_split_dns(zone: &str, allow_gui_prompt: bool) -> Result<(), Charo
     res
 }
 
-/// 仅停止免端口 80 桥接进程（删除用户态保活标记即可让桥接进程在 500ms 内自退，无需管理员密码）
+/// 仅停止免端口桥接进程（删除用户态保活标记即可让桥接进程在 500ms 内自退，无需管理员密码）
 pub fn stop_port_bridge_silently() {
     let _ = fs::remove_file(state::bridge_token_path(std::process::id()));
 }
@@ -259,7 +329,15 @@ pub fn autostart_enabled() -> bool {
     {
         macos::autostart_enabled()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::autostart_enabled()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::autostart_enabled()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         false
     }
@@ -270,34 +348,145 @@ pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), CharonError> 
     {
         macos::set_autostart(enabled, exe_path)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::set_autostart(enabled, exe_path)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::set_autostart(enabled, exe_path)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (enabled, exe_path);
         Err(CharonError::PlatformDns("当前平台暂未实现开机自启动".into()))
     }
 }
 
-/// 轻量级单线程回环 80 -> 本地摆渡端口转发桥（含父进程与保活标记看门狗，异常退出自动回收）
+/// 若进程以 `--internal-port-bridge` 启动，直接运行受控回环转发桥并返回 `Ok(true)`
+pub fn maybe_run_internal_port_bridge_from_args() -> Result<bool, CharonError> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) != Some("--internal-port-bridge") {
+        return Ok(false);
+    }
+    if args.len() != 6 && args.len() != 9 {
+        return Err(CharonError::PlatformDns(
+            "usage: --internal-port-bridge <tcp_listen> <tcp_target> <owner_pid> <token_path> [--udp <udp_listen> <udp_target>]"
+                .into(),
+        ));
+    }
+
+    let listen: SocketAddr = args[2]
+        .parse()
+        .map_err(|e| CharonError::PlatformDns(format!("无效 TCP 监听地址: {e}")))?;
+    let target: SocketAddr = args[3]
+        .parse()
+        .map_err(|e| CharonError::PlatformDns(format!("无效 TCP 目标地址: {e}")))?;
+    let owner_pid: u32 = args[4]
+        .parse()
+        .map_err(|e| CharonError::PlatformDns(format!("无效 owner_pid: {e}")))?;
+    let token_path = PathBuf::from(&args[5]);
+
+    let udp_bridge = if args.len() == 9 && args[6] == "--udp" {
+        let u_listen: SocketAddr = args[7]
+            .parse()
+            .map_err(|e| CharonError::PlatformDns(format!("无效 UDP 监听地址: {e}")))?;
+        let u_target: SocketAddr = args[8]
+            .parse()
+            .map_err(|e| CharonError::PlatformDns(format!("无效 UDP 目标地址: {e}")))?;
+        Some((u_listen, u_target))
+    } else {
+        None
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| CharonError::PlatformDns(format!("创建桥接运行时失败: {e}")))?;
+
+    rt.block_on(run_internal_port_bridge(
+        listen, target, owner_pid, token_path, udp_bridge,
+    ))?;
+    Ok(true)
+}
+
+/// 轻量级单线程回环转发桥（TCP 80 -> 本地摆渡端口，及可选 UDP 53 -> 本地私有 DNS；含父进程看门狗）
 pub async fn run_internal_port_bridge(
     listen: SocketAddr,
     target: SocketAddr,
     owner_pid: u32,
     token_path: PathBuf,
+    udp_bridge: Option<(SocketAddr, SocketAddr)>,
 ) -> Result<(), CharonError> {
     if !listen.ip().is_loopback() || !target.ip().is_loopback() {
         return Err(CharonError::PlatformDns(
             "安全拒绝：端口桥接仅允许绑定与转发到回环地址".into(),
         ));
     }
+    if let Some((ul, ut)) = udp_bridge
+        && (!ul.ip().is_loopback() || !ut.ip().is_loopback())
+    {
+        return Err(CharonError::PlatformDns(
+            "安全拒绝：UDP 端口桥接仅允许绑定与转发到回环地址".into(),
+        ));
+    }
 
-    let listener = TcpListener::bind(listen).await.map_err(|e| {
-        state::append_log("ERROR", &format!("端口桥接绑定 {listen} 失败: {e}"));
-        CharonError::PlatformDns(format!("绑定 {listen} 失败: {e}"))
-    })?;
-    state::append_log(
-        "INFO",
-        &format!("端口桥接已监听 {listen} -> {target} (owner_pid={owner_pid})"),
-    );
+    let tcp_listener = TcpListener::bind(listen).await.ok();
+    if tcp_listener.is_some() {
+        state::append_log(
+            "INFO",
+            &format!("TCP 端口桥接已监听 {listen} -> {target} (owner_pid={owner_pid})"),
+        );
+    } else {
+        state::append_log(
+            "WARN",
+            &format!("TCP 端口桥接未能绑定 {listen}（可能被全局 80 端口占用）"),
+        );
+    }
+
+    if let Some((u_listen, u_target)) = udp_bridge {
+        match UdpSocket::bind(u_listen).await {
+            Ok(sock) => {
+                state::append_log(
+                    "INFO",
+                    &format!("UDP DNS 桥接已监听 {u_listen} -> {u_target}"),
+                );
+                let sock = Arc::new(sock);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let Ok((len, peer)) = sock.recv_from(&mut buf).await else {
+                            continue;
+                        };
+                        let payload = buf[..len].to_vec();
+                        let sock_reply = sock.clone();
+                        tokio::spawn(async move {
+                            if let Ok(up) = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await
+                                && up.send_to(&payload, u_target).await.is_ok()
+                            {
+                                let mut rbuf = [0u8; 4096];
+                                if let Ok(Ok((rlen, _))) = tokio::time::timeout(
+                                    Duration::from_secs(3),
+                                    up.recv_from(&mut rbuf),
+                                )
+                                .await
+                                {
+                                    let _ = sock_reply.send_to(&rbuf[..rlen], peer).await;
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            Err(err) => {
+                state::append_log("ERROR", &format!("UDP DNS 桥接绑定 {u_listen} 失败: {err}"));
+            }
+        }
+    }
+
+    if tcp_listener.is_none() && udp_bridge.is_none() {
+        return Err(CharonError::PlatformDns(format!("绑定 {listen} 失败")));
+    }
 
     let mut check_tick = tokio::time::interval(Duration::from_millis(500));
     loop {
@@ -307,8 +496,13 @@ pub async fn run_internal_port_bridge(
                     break;
                 }
             }
-            accepted = listener.accept() => {
-                let Ok((mut inbound, _)) = accepted else {
+            accepted = async {
+                match &tcp_listener {
+                    Some(l) => l.accept().await.ok(),
+                    None => std::future::pending().await,
+                }
+            } => {
+                let Some((mut inbound, _)) = accepted else {
                     continue;
                 };
                 tokio::spawn(async move {
@@ -330,7 +524,18 @@ fn is_pid_alive(pid: u32) -> bool {
             .status()
             .is_ok_and(|s| s.success())
     }
-    #[cfg(not(unix))]
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .ok()
+            .is_some_and(|o| {
+                let out = String::from_utf8_lossy(&o.stdout);
+                out.contains(&format!(",\"{pid}\","))
+            })
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
     {
         let _ = pid;
         true
@@ -342,7 +547,15 @@ fn current_backend_name() -> &'static str {
     {
         "macos-resolver"
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        "linux-systemd-resolved"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "windows-nrpt"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         "unsupported"
     }

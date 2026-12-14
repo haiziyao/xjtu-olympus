@@ -1,5 +1,6 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,26 +18,8 @@ use tokio::sync::watch;
 slint::include_modules!();
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 内部受控模式：供 macOS 管理员授权拉起的轻量级回环 80 端口转发桥（不初始化 GUI 窗口）
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("--internal-port-bridge") {
-        if args.len() != 6 {
-            eprintln!(
-                "usage: charon-gui --internal-port-bridge <listen> <target> <owner_pid> <token_path>"
-            );
-            std::process::exit(2);
-        }
-        let listen: SocketAddr = args[2].parse()?;
-        let target: SocketAddr = args[3].parse()?;
-        let owner_pid: u32 = args[4].parse()?;
-        let token_path = PathBuf::from(&args[5]);
-
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        rt.block_on(platform::run_internal_port_bridge(
-            listen, target, owner_pid, token_path,
-        ))?;
+    // 内部受控模式：供管理员授权拉起的轻量级回环转发桥（不初始化 GUI 窗口）
+    if platform::maybe_run_internal_port_bridge_from_args()? {
         return Ok(());
     }
 
@@ -513,10 +496,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = Command::new("open").arg(&url).spawn();
             #[cfg(target_os = "linux")]
             let _ = Command::new("xdg-open").arg(&url).spawn();
+            #[cfg(target_os = "windows")]
+            let _ = Command::new("cmd").args(["/C", "start", "", &url]).spawn();
         });
     }
 
-    // 7. 点击「查看日志」直接在访达定位到日志文件
+    // 7. 点击「查看日志」在系统文件管理器中定位到日志文件
     {
         ui.on_open_log_file(move || {
             let path = platform::state::init_log_file();
@@ -526,6 +511,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(dir) = path.parent() {
                 let _ = Command::new("xdg-open").arg(dir).spawn();
             }
+            #[cfg(target_os = "windows")]
+            let _ = Command::new("explorer")
+                .arg(format!("/select,{}", path.display()))
+                .spawn();
         });
     }
 

@@ -31,10 +31,21 @@ pub struct DnsPlatformState {
 }
 
 pub fn state_dir() -> PathBuf {
-    let base = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    base.join(".local").join("state").join("xjtu-olympus")
+    #[cfg(target_os = "windows")]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("xjtu-olympus")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let base = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        base.join(".local").join("state").join("xjtu-olympus")
+    }
 }
 
 pub fn state_file_path() -> PathBuf {

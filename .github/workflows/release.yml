@@ -13,7 +13,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
+  build-linux-musl:
     strategy:
       fail-fast: false
       matrix:
@@ -45,31 +45,124 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: musl-${{ matrix.target }}
 
-      - name: Build static release binaries (atlas & hermes)
+      - name: Build static headless binaries (atlas, hermes, charon)
         run: |
           export ${{ matrix.cc_env }}=musl-gcc
           export ${{ matrix.linker_env }}=musl-gcc
-          cargo build --release --target ${{ matrix.target }} -p atlas -p hermes
+          cargo build --release --target ${{ matrix.target }} -p atlas -p hermes -p charon --bin atlas --bin hermes --bin charon
 
       - name: Package tarballs
         run: |
           mkdir -p dist
-          strip "target/${{ matrix.target }}/release/atlas" || true
-          strip "target/${{ matrix.target }}/release/hermes" || true
-          tar -czf "dist/atlas-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" atlas
-          tar -czf "dist/hermes-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" hermes
+          for bin in atlas hermes charon; do
+            strip "target/${{ matrix.target }}/release/$bin" || true
+            tar -czf "dist/${bin}-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" "$bin"
+          done
           ls -lh dist/
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: binaries-${{ matrix.target }}
+          name: musl-${{ matrix.target }}
           path: dist/*.tar.gz
 
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            target: aarch64-apple-darwin
+            os_kind: macos
+            build_cli: true
+            build_gui: true
+          - runner: macos-14
+            target: x86_64-apple-darwin
+            os_kind: macos
+            build_cli: true
+            build_gui: true
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            os_kind: windows
+            build_cli: true
+            build_gui: true
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            os_kind: linux
+            build_cli: false
+            build_gui: true
+
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux GUI build dependencies
+        if: matrix.os_kind == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libfontconfig1-dev \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libgl1-mesa-dev \
+            libegl1-mesa-dev \
+            libx11-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev
+
+      - name: Install Rust target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-${{ matrix.target }}
+
+      - name: Build headless charon CLI
+        if: matrix.build_cli
+        run: cargo build --release --target ${{ matrix.target }} -p charon --bin charon
+
+      - name: Build charon-gui desktop app
+        if: matrix.build_gui
+        run: cargo build --release --target ${{ matrix.target }} -p charon --features gui --bin charon-gui
+
+      - name: Package Unix archives
+        if: matrix.os_kind != 'windows'
+        run: |
+          mkdir -p dist
+          if [ "${{ matrix.build_cli }}" = "true" ]; then
+            tar -czf "dist/charon-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" charon
+          fi
+          if [ "${{ matrix.build_gui }}" = "true" ]; then
+            tar -czf "dist/charon-gui-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" charon-gui
+          fi
+          ls -lh dist/
+
+      - name: Package Windows archives
+        if: matrix.os_kind == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "target/${{ matrix.target }}/release/charon.exe" -DestinationPath "dist/charon-${{ matrix.target }}.zip" -Force
+          Compress-Archive -Path "target/${{ matrix.target }}/release/charon-gui.exe" -DestinationPath "dist/charon-gui-${{ matrix.target }}.zip" -Force
+          Get-ChildItem dist
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+
   release:
-    needs: build
+    needs: [build-linux-musl, build-desktop]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -82,7 +175,7 @@ jobs:
       - name: Generate SHA256SUMS
         run: |
           cd artifacts
-          sha256sum *.tar.gz > SHA256SUMS.txt
+          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -90,5 +183,6 @@ jobs:
         with:
           files: |
             artifacts/*.tar.gz
+            artifacts/*.zip
             artifacts/SHA256SUMS.txt
           generate_release_notes: true

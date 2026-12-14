@@ -1,6 +1,6 @@
 [package]
 name = "charon"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 
 [features]
@@ -38,7 +38,7 @@ rsa.workspace = true
 rand.workspace = true
 regex.workspace = true
 hickory-proto.workspace = true
-slint = { version = "1", optional = true }
+slint = { version = "1", optional = true, default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-femtovg", "renderer-software"] }
 
 [build-dependencies]
 slint-build = { version = "1", optional = true }

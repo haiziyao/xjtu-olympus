@@ -1,7 +1,7 @@
-//! Charon 本地持久化用户配置（默认 `~/.config/xjtu-olympus/charon.toml`，权限 0600）。
+//! Charon 本地持久化用户配置（Unix: `~/.config/xjtu-olympus/charon.toml`，Windows: `%APPDATA%\xjtu-olympus\charon.toml`）。
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -49,25 +49,41 @@ impl Default for UserConfig {
 }
 
 pub fn config_file_path() -> PathBuf {
-    let base = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    base.join(".config")
-        .join("xjtu-olympus")
-        .join("charon.toml")
+    #[cfg(target_os = "windows")]
+    {
+        let base = std::env::var_os("APPDATA")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("xjtu-olympus").join("charon.toml")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let base = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        base.join(".config")
+            .join("xjtu-olympus")
+            .join("charon.toml")
+    }
 }
 
 impl UserConfig {
     pub fn load_or_default() -> Self {
-        let path = config_file_path();
-        match fs::read_to_string(&path) {
-            Ok(raw) => toml::from_str::<UserConfig>(&raw).unwrap_or_default(),
-            Err(_) => Self::default(),
-        }
+        Self::load_from(&config_file_path()).unwrap_or_default()
+    }
+
+    pub fn load_from(path: &Path) -> std::io::Result<Self> {
+        let raw = fs::read_to_string(path)?;
+        toml::from_str::<UserConfig>(&raw)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let path = config_file_path();
+        self.save_to(&config_file_path())
+    }
+
+    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -80,11 +96,11 @@ impl UserConfig {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
         }
-        fs::rename(&tmp, &path)?;
+        fs::rename(&tmp, path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
         }
         Ok(())
     }
