@@ -23,6 +23,7 @@ pub fn default_group() -> String {
 pub enum Protocol {
     Http,
     Https,
+    Tcp,
 }
 
 impl Protocol {
@@ -30,6 +31,7 @@ impl Protocol {
         match self {
             Self::Http => "http",
             Self::Https => "https",
+            Self::Tcp => "tcp",
         }
     }
 }
@@ -241,5 +243,13 @@ mod tests {
 
         let decoded: NodesResponse = serde_json::from_str(&json).expect("deserialize nodes");
         assert_eq!(decoded, resp);
+
+        let tcp_svc = ServiceInstance {
+            node_id: "orangepi-1".into(),
+            protocol: Protocol::Tcp,
+            host: "10.69.254.9".into(),
+            port: 3306,
+        };
+        assert_eq!(tcp_svc.base_url(), "tcp://10.69.254.9:3306");
     }
 }

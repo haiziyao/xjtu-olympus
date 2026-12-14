@@ -14,7 +14,7 @@
 - `DEFAULT_GROUP = "test"`（所有含 `group` 字段的请求/响应未传时默认回落为 `"test"`）
 
 ### 公共枚举（`#[serde(rename_all = "snake_case")]`）
-- `Protocol`：`Http` | `Https`
+- `Protocol`：`Http` | `Https` | `Tcp`
 - `RequestAdvice`：`Direct`（建议先校内直连） | `Proxy`（建议直接走代理 / WebVPN）
 
 ### 1. 心跳注册与主动注销（`hermes` → `atlas`）

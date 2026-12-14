@@ -80,6 +80,15 @@ xjtu-olympus/
 - **远期畅想（v1.x）**：
   - 为 `charon` 增加本地 TUN 分流虚拟网卡模式，登录后按域名规则（如 `*.xjtu-launcher.cn`）系统级接管流量并自动直连/降级。
 
+## 实测资源占用（`v0.0.1` 生产环境）
+
+基于静态链接 `musl` Release 二进制（纯 `rustls`，零外部运行库依赖）在真实生产环境连续运行后的 `ps` / `/proc/<pid>/status` 实测值：
+
+| 组件 | 部署环境 | 架构 / 产物大小 | CPU 占用 | 常驻内存（`VmRSS`） | 峰值内存（`VmHWM`） | 线程数 |
+|---|---|---|---|---|---|---|
+| **atlas** | 阿里云轻量（2C2G, Alibaba Cloud Linux 3） | `x86_64-musl` / `1.4 MB` | `0.0%` | **4.5 MB** (`4636 kB`) | `4.7 MB` (`4792 kB`) | `3` |
+| **hermes** | 香橙派 1（openEuler, 校园网 `wlan0`） | `aarch64-musl` / `2.3 MB` | `0.0%` | **3.9 MB** (`4028 kB`) | `3.9 MB` (`4028 kB`) | `5` |
+
 ## 当前状态
 
 > ✅ **`v0.0` 里程碑已达成**：`proto`、`atlas`（云端注册中心 + `X-XJTU-Atlas-Secret` 中间件 + TTL 自动摘除）与 `hermes`（部分 A：校园网 IP 自动探测 + 本地 HTTP/TCP 探活 + 心跳上报 + 退出优雅注销）均已实现并通过单元测试与双端联调；`charon` 待 `XJTU-Login-Core` WebVPN 链路跑通后启动，二期将推进 `hermes` / `atlas` 反向隧道（部分 B）。
