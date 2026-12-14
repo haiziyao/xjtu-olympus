@@ -7,6 +7,7 @@ use tokio::sync::RwLock;
 use tracing::{debug, warn};
 use url::Url;
 
+use crate::auth;
 use crate::cache::RouterCache;
 use crate::config::CharonConfig;
 use crate::error::CharonError;
@@ -28,6 +29,7 @@ impl CharonClient {
         let http = Client::builder()
             .cookie_store(true)
             .connect_timeout(Duration::from_secs(5))
+            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
             .build()?;
 
         let cache = RouterCache::new(config.route_cache_ttl, config.direct_fail_cooldown);
@@ -41,6 +43,20 @@ impl CharonClient {
 
     pub fn config(&self) -> &CharonConfig {
         &self.config
+    }
+
+    /// 使用西交 NetID + 密码登录统一身份认证并换取 WebVPN 会话
+    pub async fn login_webvpn(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<String, CharonError> {
+        auth::login_webvpn(&self.http, &self.config.webvpn_origin, username, password).await
+    }
+
+    /// 校验当前客户端是否已持有有效 WebVPN 登录态
+    pub async fn verify_webvpn(&self) -> Result<String, CharonError> {
+        auth::verify_webvpn_session(&self.http, &self.config.webvpn_origin).await
     }
 
     /// 注入交大 WebVPN 会话 Cookie（如 `wengine_vpn_ticketwebvpn_xjtu_edu_cn=...`）

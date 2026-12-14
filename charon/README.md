@@ -17,14 +17,18 @@
 
 ## 当前状态
 
-> ✅ **`v0.0.0` 已实现并通过全量单测与线上 `atlas` 联调**：
-> - 提供可复用 Rust 库（`charon::CharonClient`）：对接 `atlas` 路由发现、30s 路由缓存、60s 校内直连失败冷却、真实交大 WebVPN（AES-128-CFB）URL 编解码，以及 `request_auto` / `request_direct` / `request_webvpn` 三套访问接口；
-> - 提供单线程 CLI 与无界面本地摆渡代理（`charon route` / `charon vpn-url` / `charon request` / `charon proxy`）；
-> - 下一步将在 `v0.1` 补齐西交 CAS 账号密码自动登录与 Slint 轻量 GUI。
+> ✅ **`v0.0.0` 已实现并通过全量单测、线上 `atlas` 联调与 Slint 桌面界面构建**：
+> - 提供可复用 Rust 库（`charon::CharonClient`）：封装西交统一身份认证（CAS RSA + MFA 检测 → WebVPN 会话登录与校验）、对接 `atlas` 路由发现、30s 路由缓存、60s 校内直连失败冷却、真实交大 WebVPN（AES-128-CFB）URL 编解码，以及 `request_auto` / `request_direct` / `request_webvpn` 三套访问接口；
+> - 提供两种形态：
+>   1. **无界面 CLI / 本地摆渡代理**（`charon route` / `charon vpn-url` / `charon request` / `charon proxy`）；
+>   2. **Slint 轻量桌面登录客户端**（`charon-gui`，通过 `--features gui` 启用，Night Edition 风格，支持西交 NetID 登录 WebVPN、一键实测香橙派 `/health` 与本地摆渡代理开关）。
 
 ## 快速上手
 
 ```bash
+# 0. 启动 Slint 轻量桌面登录界面（推荐！）
+cargo run -p charon --bin charon-gui --features gui
+
 # 1. 查线上 atlas 路由及自动换算出的 WebVPN 地址
 cargo run -p charon -- route community-api --group prod
 

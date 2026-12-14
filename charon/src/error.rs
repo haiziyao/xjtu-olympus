@@ -17,6 +17,18 @@ pub enum CharonError {
     #[error("校内直连失败: {0}")]
     DirectFailed(String),
 
+    #[error("WebVPN 未登录或会话已过期，请先登录西交账号")]
+    WebVpnAuthRequired,
+
+    #[error("校园登录失败: {0}")]
+    LoginFailed(String),
+
+    #[error("需要图形验证码，暂无法自动完成登录")]
+    CaptchaRequired,
+
+    #[error("需要二次验证（MFA），暂无法自动完成登录")]
+    MfaRequired,
+
     #[error("WebVPN 请求失败: {0}")]
     WebVpnFailed(String),
 

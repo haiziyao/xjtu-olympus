@@ -163,6 +163,17 @@ pub async fn send_via_webvpn(
         .await
         .map_err(|e| CharonError::WebVpnFailed(format!("{vpn_url}: {e}")))?;
 
+    if crate::auth::is_login_url(resp.url())
+        || (resp.status().is_redirection()
+            && resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|loc| loc.contains("/login")))
+    {
+        return Err(CharonError::WebVpnAuthRequired);
+    }
+
     let status = resp.status().as_u16();
     let headers = resp
         .headers()
