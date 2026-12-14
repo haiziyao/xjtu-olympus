@@ -17,4 +17,23 @@
 
 ## 当前状态
 
-> ⏸️ 暂缓编码，待西交 WebVPN 链路验证跑通后再启动实现；当前先推进 `atlas` 与 `hermes`。
+> ✅ **`v0.0.0` 已实现并通过全量单测与线上 `atlas` 联调**：
+> - 提供可复用 Rust 库（`charon::CharonClient`）：对接 `atlas` 路由发现、30s 路由缓存、60s 校内直连失败冷却、真实交大 WebVPN（AES-128-CFB）URL 编解码，以及 `request_auto` / `request_direct` / `request_webvpn` 三套访问接口；
+> - 提供单线程 CLI 与无界面本地摆渡代理（`charon route` / `charon vpn-url` / `charon request` / `charon proxy`）；
+> - 下一步将在 `v0.1` 补齐西交 CAS 账号密码自动登录与 Slint 轻量 GUI。
+
+## 快速上手
+
+```bash
+# 1. 查线上 atlas 路由及自动换算出的 WebVPN 地址
+cargo run -p charon -- route community-api --group prod
+
+# 2. 单独编解码交大 WebVPN URL
+cargo run -p charon -- vpn-url http://10.69.254.9:8080/health
+
+# 3. 发起自动路由请求（校外传入 WebVPN Cookie）
+cargo run -p charon -- request community-api /health --group prod --cookie 'wengine_vpn_ticketwebvpn_xjtu_edu_cn=...'
+
+# 4. 启动无界面本地摆渡代理：访问 http://127.0.0.1:10800/community-api/health
+cargo run -p charon -- proxy --group prod --listen 127.0.0.1:10800
+```

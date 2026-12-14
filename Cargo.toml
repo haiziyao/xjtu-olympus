@@ -26,6 +26,9 @@ axum = "0.8"
 ipnet = "2"
 
 # hermes & charon (v0.1，纯 rustls 便于交叉编译)
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "rustls-tls"] }
 if-addrs = "0.13"
 url = "2"
+aes = "0.8"
+cfb-mode = "0.8"
+hex = "0.4"

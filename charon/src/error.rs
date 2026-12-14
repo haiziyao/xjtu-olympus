@@ -1,0 +1,25 @@
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum CharonError {
+    #[error("查询 Atlas 路由失败: {0}")]
+    AtlasQuery(String),
+
+    #[error("服务 {group}/{service} 当前没有可用的 HTTP/HTTPS 健康实例")]
+    NoHealthyInstances { group: String, service: String },
+
+    #[error("无效 URL: {0}")]
+    InvalidUrl(String),
+
+    #[error("不支持的 WebVPN 路由协议或格式: {0}")]
+    UnsupportedWebVpnUrl(String),
+
+    #[error("校内直连失败: {0}")]
+    DirectFailed(String),
+
+    #[error("WebVPN 请求失败: {0}")]
+    WebVpnFailed(String),
+
+    #[error("HTTP 请求错误: {0}")]
+    Http(#[from] reqwest::Error),
+}

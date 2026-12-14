@@ -91,7 +91,9 @@ xjtu-olympus/
 
 ## 当前状态
 
-> ✅ **`v0.0` 里程碑已达成**：`proto`、`atlas`（云端注册中心 + `X-XJTU-Atlas-Secret` 中间件 + TTL 自动摘除）与 `hermes`（部分 A：校园网 IP 自动探测 + 本地 HTTP/TCP 探活 + 心跳上报 + 退出优雅注销）均已实现并通过单元测试与双端联调；`charon` 待 `XJTU-Login-Core` WebVPN 链路跑通后启动，二期将推进 `hermes` / `atlas` 反向隧道（部分 B）。
+> ✅ **三组件 `v0.0` 闭环已全部实现**：
+> - `proto`、`atlas`（`v0.0.1` 单线程版，已上线 `https://atlas.xjtu-launcher.cn/` 含 1 秒倒计时 Web 面板）与 `hermes`（`v0.0.1` 单线程版，已上线香橙派 1 监控 5 项服务）均已在生产环境稳定运行；
+> - `charon` **`v0.0.0`** 已实现核心库（`CharonClient` + Atlas 路由缓存与直连冷却 + 交大 WebVPN AES-128-CFB 编解码 + `auto/direct/webvpn` 三模式）及 CLI / 无界面本地摆渡代理，并通过 20 项全仓测试与线上 `atlas` 实测；后续将补齐 CAS 自动登录、Slint GUI 与 `v0.2` 反向隧道。
 
 ```bash
 # 校验整个 Workspace 编译与协议单元测试
