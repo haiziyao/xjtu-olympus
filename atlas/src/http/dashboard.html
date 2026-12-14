@@ -200,7 +200,7 @@
   }
   .ttl-box {
     text-align: right;
-    min-width: 92px;
+    min-width: 126px;
   }
   .ttl-text {
     font-size: 12px;
@@ -218,7 +218,7 @@
     height: 100%;
     border-radius: 999px;
     background: linear-gradient(90deg, var(--teal), var(--blue));
-    transition: width 0.25s ease;
+    transition: width 0.9s linear;
   }
   .ttl-fill.warn {
     background: linear-gradient(90deg, var(--gold), var(--coral));
@@ -344,11 +344,34 @@
   <script>
     let allNodes = [];
     let ttlSecs = 45;
+    let fetchedAtMs = Date.now();
     let selectedGroup = "__all__";
     let autoRefresh = true;
     let timer = null;
 
     const $ = (id) => document.getElementById(id);
+
+    function computeTtl(baseAge) {
+      const delta = Math.max(0, Math.floor((Date.now() - fetchedAtMs) / 1000));
+      const age = Math.min(ttlSecs, baseAge + delta);
+      const remain = Math.max(0, ttlSecs - age);
+      const remainRatio = Math.max(0, Math.min(100, (remain / ttlSecs) * 100));
+      return { age, remain, remainRatio, warn: remainRatio < 35 };
+    }
+
+    function tickTtlCountdowns() {
+      document.querySelectorAll(".ttl-box[data-base-age]").forEach((box) => {
+        const baseAge = Number(box.getAttribute("data-base-age")) || 0;
+        const { age, remain, remainRatio, warn } = computeTtl(baseAge);
+        const textEl = box.querySelector(".ttl-text");
+        const fillEl = box.querySelector(".ttl-fill");
+        if (textEl) textEl.textContent = `剩 ${remain}s · ${age}/${ttlSecs}s`;
+        if (fillEl) {
+          fillEl.style.width = `${remainRatio.toFixed(1)}%`;
+          fillEl.classList.toggle("warn", warn);
+        }
+      });
+    }
 
     function esc(s) {
       return String(s)
@@ -413,8 +436,8 @@
       }
 
       const cards = filtered.map((n) => {
-        const remainRatio = Math.max(0, Math.min(100, ((ttlSecs - n.last_seen_secs_ago) / ttlSecs) * 100));
-        const warnClass = remainRatio < 35 ? "warn" : "";
+        const { age, remain, remainRatio, warn } = computeTtl(n.last_seen_secs_ago);
+        const warnClass = warn ? "warn" : "";
         const svcsHtml = n.services.length === 0
           ? `<div class="svc"><span class="svc-addr">未声明任何服务</span></div>`
           : n.services.map((s) => `
@@ -437,8 +460,8 @@
                 </div>
                 <div class="ip-line">${esc(n.campus_ip)}</div>
               </div>
-              <div class="ttl-box">
-                <div class="ttl-text">${n.last_seen_secs_ago}s / ${ttlSecs}s</div>
+              <div class="ttl-box" data-base-age="${n.last_seen_secs_ago}">
+                <div class="ttl-text">剩 ${remain}s · ${age}/${ttlSecs}s</div>
                 <div class="ttl-bar"><div class="ttl-fill ${warnClass}" style="width:${remainRatio.toFixed(1)}%"></div></div>
               </div>
             </div>
@@ -457,6 +480,7 @@
         const data = await res.json();
         ttlSecs = data.ttl || 45;
         allNodes = data.nodes || [];
+        fetchedAtMs = Date.now();
         $("errorText").textContent = "";
         $("lastUpdated").textContent = `上次刷新：${new Date().toLocaleTimeString()}`;
         render();
@@ -481,6 +505,7 @@
 
     fetchStatus();
     resetTimer();
+    setInterval(tickTtlCountdowns, 1000);
   </script>
 </body>
 </html>
