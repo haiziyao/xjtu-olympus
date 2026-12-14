@@ -40,6 +40,8 @@ pub struct HermesConfig {
     pub node_id: String,
     /// 云端 atlas 基础地址，如 "https://atlas.xjtu-launcher.cn"
     pub atlas_url: String,
+    /// 请求头 `X-XJTU-Atlas-Secret` 对应的共享密钥
+    pub atlas_secret: String,
     /// 心跳发送周期（秒），默认 15（应明显小于 atlas 的 ttl=45）
     pub heartbeat_interval: u64,
     /// 本地服务探活超时（毫秒），默认 1500
@@ -69,7 +71,7 @@ pub struct TunnelConfig {
 ```
 
 核心方法：
-- `HermesConfig::from_file(path: &Path) -> anyhow::Result<Self>`：加载并校验（`node_id`、`atlas_url` 非空；`group` 缺省回落 `"test"`；`heartbeat_interval > 0`）。
+- `HermesConfig::from_file(path: &Path) -> anyhow::Result<Self>`：加载并校验（`node_id`、`atlas_url`、`atlas_secret` 非空；`group` 缺省回落 `"test"`；`heartbeat_interval > 0`）。
 
 ---
 
@@ -115,9 +117,9 @@ pub struct HeartbeatReporter {
 - `pub async fn report_once(&self) -> anyhow::Result<HeartbeatResponse>`
   1. 调用 `detect_campus_ip(...)` 获取当前校园网 IP；
   2. 对每个 `ServiceConfig` 调用 `self.checker.check(svc)` 构造 `Vec<LocalService>`（**即使服务探活失败，也照常上报 `healthy = false`**，这样 `/nodes` 能区分“机器活着、服务挂了”，同时 `/route` 不会把坏服务分给客户端）；
-  3. 组装 `HeartbeatRequest`（带 `group`、当前 Unix 秒级时间戳），向 `{atlas_url}{PATH_HEARTBEAT}` 发 `POST`。
+  3. 组装 `HeartbeatRequest`（带 `group`、当前 Unix 秒级时间戳），携带请求头 `proto::HEADER_ATLAS_SECRET` 向 `{atlas_url}{PATH_HEARTBEAT}` 发 `POST`。
 - `pub async fn deregister(&self) -> anyhow::Result<()>`
-  - 使用 **2 秒短超时** 向 `{atlas_url}{PATH_DEREGISTER}` 发送 `DeregisterRequest`，避免网络异常时卡住 `systemd` 关机流程。
+  - 使用 **2 秒短超时** 携带 `proto::HEADER_ATLAS_SECRET` 向 `{atlas_url}{PATH_DEREGISTER}` 发送 `DeregisterRequest`，避免网络异常时卡住 `systemd` 关机流程。
 - `pub async fn run_until_shutdown(&self)`
   - 启动后立刻上报一次，之后按 `heartbeat_interval` 循环执行 `report_once()`（单次失败只打 `warn!` 日志，不退出进程）；
   - 监听 `Ctrl-C` / `SIGTERM`，触发时退出循环并调用一次 `deregister()` 后干净退出。

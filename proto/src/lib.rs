@@ -7,6 +7,9 @@ pub const PATH_DEREGISTER: &str = "/api/v1/deregister";
 pub const PATH_ROUTE: &str = "/api/v1/route";
 pub const PATH_NODES: &str = "/api/v1/nodes";
 
+/// 服务注册 / 注销 / 运维接口识别与过滤请求头
+pub const HEADER_ATLAS_SECRET: &str = "X-XJTU-Atlas-Secret";
+
 /// 默认分组名（未显式指定 group 时自动归入 "test" 组）
 pub const DEFAULT_GROUP: &str = "test";
 

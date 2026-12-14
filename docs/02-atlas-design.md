@@ -36,6 +36,8 @@ atlas/
 pub struct AtlasConfig {
     /// 监听地址，部署在 Nginx 后建议监听 "127.0.0.1:9000"
     pub listen: String,
+    /// 请求头 `X-XJTU-Atlas-Secret` 的期望密钥（非空）
+    pub atlas_secret: String,
     /// 节点心跳租期（秒），默认 45
     pub ttl: u64,
     /// 后台清理过期节点的巡检间隔（秒），默认 10
@@ -47,10 +49,10 @@ pub struct AtlasConfig {
 }
 ```
 
-> v0.1 不设全局 `token` 鉴权，使用 Nacos 风格的 `group` 分组（默认 `"test"`）实现环境隔离与内部约定；如后续需要可增量增加可选 Token 校验。
+> 服务注册、注销及运维观测接口要求携带请求头 `proto::HEADER_ATLAS_SECRET`（`X-XJTU-Atlas-Secret`），既便于 Nginx 层提前过滤，也供 `atlas` 自身校验；节点按 Nacos 风格 `group`（默认 `"test"`）做逻辑分组隔离。
 
 核心方法：
-- `AtlasConfig::from_file(path: &Path) -> anyhow::Result<Self>`：读取 TOML 并做基本合法性检查（`ttl > 0`、`evict_interval > 0`）。
+- `AtlasConfig::from_file(path: &Path) -> anyhow::Result<Self>`：读取 TOML 并做基本合法性检查（`!atlas_secret.trim().is_empty()`、`ttl > 0`、`evict_interval > 0`）。
 - `AtlasConfig::parse_campus_nets(&self) -> anyhow::Result<Vec<IpNet>>`：启动时一次性把字符串 CIDR 解析为 `ipnet::IpNet`。
 
 ---
@@ -115,6 +117,7 @@ pub struct CampusClassifier {
 pub struct AppState {
     pub registry: ServiceRegistry,
     pub classifier: CampusClassifier,
+    pub atlas_secret: Arc<str>,
     pub ttl: u64,
     pub trust_proxy_headers: bool,
 }
@@ -122,12 +125,12 @@ pub struct AppState {
 
 路由与 Handler 契约（4 个接口）：
 
-| 路由 | 方法 | 输入 | 成功响应 | 说明 |
-|---|---|---|---|---|
-| `proto::PATH_HEARTBEAT` (`/api/v1/heartbeat`) | `POST` | JSON `HeartbeatRequest`（`group` 可省略，默认 `"test"`） | `200` JSON `HeartbeatResponse` | 节点注册或续租 |
-| `proto::PATH_DEREGISTER` (`/api/v1/deregister`) | `POST` | JSON `DeregisterRequest`（`group` 默认 `"test"`） | `200` JSON `DeregisterResponse` | 节点正常退出时 0 秒主动摘除 |
-| `proto::PATH_ROUTE` (`/api/v1/route`) | `GET` | Query `?service=<name>&group=<opt>`（`group` 默认 `"test"`） | `200` JSON `RouteResponse` | 返回来源建议与按 `node_id` 排序的健康实例 |
-| `proto::PATH_NODES` (`/api/v1/nodes`) | `GET` | Query `?group=<opt>`（可选） | `200` JSON `NodesResponse` | 运维观测在线节点列表 |
+| 路由 | 方法 | 识别头 `X-XJTU-Atlas-Secret` | 输入 | 成功响应 | 说明 |
+|---|---|---|---|---|---|
+| `proto::PATH_HEARTBEAT` (`/api/v1/heartbeat`) | `POST` | **必验** | JSON `HeartbeatRequest`（`group` 可省略，默认 `"test"`） | `200` JSON `HeartbeatResponse` | 节点注册或续租 |
+| `proto::PATH_DEREGISTER` (`/api/v1/deregister`) | `POST` | **必验** | JSON `DeregisterRequest`（`group` 默认 `"test"`） | `200` JSON `DeregisterResponse` | 节点正常退出时 0 秒主动摘除 |
+| `proto::PATH_ROUTE` (`/api/v1/route`) | `GET` | 公开 | Query `?service=<name>&group=<opt>`（`group` 默认 `"test"`） | `200` JSON `RouteResponse` | 返回来源建议与按 `node_id` 排序的健康实例 |
+| `proto::PATH_NODES` (`/api/v1/nodes`) | `GET` | **必验** | Query `?group=<opt>`（可选） | `200` JSON `NodesResponse` | 运维观测在线节点列表 |
 
 关键函数：
 - `http::build_router(state: AppState) -> Router`

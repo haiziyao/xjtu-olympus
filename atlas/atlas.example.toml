@@ -1,7 +1,10 @@
 # atlas 示例配置（部署时复制为 atlas.toml）
 
 # 部署在 Nginx 反向代理后时，建议只监听本机回环，防止绕过 Nginx 伪造来源 IP 头
-listen = "127.0.0.1:9000"
+listen_address = "127.0.0.1:9000"
+
+# 服务注册/注销/运维接口校验值（对应请求头 X-XJTU-Atlas-Secret）
+atlas_secret = "change-me-to-a-strong-secret"
 
 # 节点心跳租期（秒），超时未收到续租自动从路由池摘除
 ttl = 45

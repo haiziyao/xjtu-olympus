@@ -10,6 +10,7 @@
 - `PATH_DEREGISTER = "/api/v1/deregister"`
 - `PATH_ROUTE = "/api/v1/route"`
 - `PATH_NODES = "/api/v1/nodes"`
+- `HEADER_ATLAS_SECRET = "X-XJTU-Atlas-Secret"`（服务注册、主动注销与节点观测接口的识别/过滤请求头）
 - `DEFAULT_GROUP = "test"`（所有含 `group` 字段的请求/响应未传时默认回落为 `"test"`）
 
 ### 公共枚举（`#[serde(rename_all = "snake_case")]`）

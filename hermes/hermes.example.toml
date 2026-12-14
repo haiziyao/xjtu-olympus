@@ -5,6 +5,7 @@ group = "test"
 
 node_id = "orangepi-1"
 atlas_url = "https://atlas.xjtu-launcher.cn"
+atlas_secret = "change-me-to-a-strong-secret"
 
 # 心跳上报周期（秒），应明显小于 atlas 的 ttl
 heartbeat_interval = 15
