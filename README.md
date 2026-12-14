@@ -82,7 +82,7 @@ xjtu-olympus/
 
 ## 当前状态
 
-> 🚧 项目处于 **设计完成、即将进入 v0.1 开发阶段**：已完成详细设计文档（`docs/`）、目录与模块划分、v0.1 依赖对齐以及 `proto` 协议库实现与测试；下一步将按设计文档依次实现 `atlas` → `hermes` → `charon`。
+> ✅ **`v0.0` 里程碑已达成**：`proto`、`atlas`（云端注册中心 + `X-XJTU-Atlas-Secret` 中间件 + TTL 自动摘除）与 `hermes`（部分 A：校园网 IP 自动探测 + 本地 HTTP/TCP 探活 + 心跳上报 + 退出优雅注销）均已实现并通过单元测试与双端联调；`charon` 待 `XJTU-Login-Core` WebVPN 链路跑通后启动，二期将推进 `hermes` / `atlas` 反向隧道（部分 B）。
 
 ```bash
 # 校验整个 Workspace 编译与协议单元测试

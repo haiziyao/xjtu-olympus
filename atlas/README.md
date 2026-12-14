@@ -38,4 +38,4 @@
 
 ## 当前状态
 
-> 🚧 已通过 `cargo new` 初始化空二进制脚手架，尚未引入外部依赖与实现业务逻辑（下一步确定依赖库与工程量）。
+> ✅ **v0.0 已实现并通过联调验收**：支持 `(group, node_id)` 内存注册表、`X-XJTU-Atlas-Secret` 请求头中间件鉴权、`/heartbeat` / `/deregister` / `/route` / `/nodes` 4 个接口、CIDR 校内来源建议与后台 TTL 自动摘除；v0.2 反向隧道服务端预留于 `src/tunnel/`。
