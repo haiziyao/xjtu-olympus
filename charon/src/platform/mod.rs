@@ -324,6 +324,75 @@ pub fn stop_port_bridge_silently() {
     let _ = fs::remove_file(state::bridge_token_path(std::process::id()));
 }
 
+/// 在校园通道开启期间守护系统代理绕过列表：
+/// 防止第三方代理软件（如 Clash Verge）在 `ifconfig lo0 alias`、切换 Wi-Fi 或开关系统代理时把 `hub.xjtu.cn` 从绕过列表冲掉。
+/// 内置防打架退避：若 60 秒内被外部代理软件连续覆写超过 4 次，则自动降频至 30 秒并写日志提醒。
+pub fn spawn_proxy_bypass_guard(
+    zone: String,
+    ferry_ip: Ipv4Addr,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    #[cfg(target_os = "macos")]
+    {
+        tokio::spawn(async move {
+            let mut step: u8 = 0;
+            let mut recent_repairs: Vec<std::time::Instant> = Vec::new();
+            let mut warned_conflict = false;
+
+            loop {
+                let wait = if recent_repairs.len() >= 4 {
+                    Duration::from_secs(30)
+                } else {
+                    match step {
+                        0 => Duration::from_secs(1),
+                        1 => Duration::from_secs(2),
+                        _ => Duration::from_secs(5),
+                    }
+                };
+                step = step.saturating_add(1);
+
+                tokio::select! {
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() {
+                            break;
+                        }
+                    }
+                    _ = tokio::time::sleep(wait) => {
+                        if *shutdown.borrow() {
+                            break;
+                        }
+                        let z = zone.clone();
+                        let repaired = tokio::task::spawn_blocking(move || {
+                            macos::ensure_proxy_bypass_if_missing(&z, ferry_ip)
+                        })
+                        .await
+                        .unwrap_or(false);
+
+                        let now = std::time::Instant::now();
+                        recent_repairs.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+                        if repaired {
+                            recent_repairs.push(now);
+                            if recent_repairs.len() >= 4 && !warned_conflict {
+                                warned_conflict = true;
+                                state::append_log(
+                                    "WARN",
+                                    &format!(
+                                        "系统代理绕过在 60 秒内被外部代理软件多次重置（可能开启了代理守卫），已降频至 30 秒；建议在代理软件忽略列表中手动添加 {zone} 与 *.{zone}"
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (zone, ferry_ip, &mut shutdown);
+    }
+}
+
 pub fn autostart_enabled() -> bool {
     #[cfg(target_os = "macos")]
     {

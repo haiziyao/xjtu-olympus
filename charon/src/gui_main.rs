@@ -403,6 +403,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
                 syncer.sync_once(true).await;
                 tokio::spawn(syncer.run_until_shutdown(rx.clone()));
+                platform::spawn_proxy_bypass_guard(cfg.dns.zone.clone(), ferry_ip, rx.clone());
 
                 let dns_server = PrivateDnsServer::new(
                     SocketAddr::from((cfg.dns.listen_ip, dns_port)),

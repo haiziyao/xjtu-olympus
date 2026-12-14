@@ -394,8 +394,9 @@ WantedBy=multi-user.target"#
                 registry.clone(),
                 client.clone(),
             );
+            let rx_dns = shutdown_rx.clone();
             tokio::spawn(async move {
-                if let Err(err) = dns_server.run_with_socket(dns_socket, shutdown_rx).await {
+                if let Err(err) = dns_server.run_with_socket(dns_socket, rx_dns).await {
                     tracing::error!(error = %err, "私有 DNS 服务异常退出");
                 }
             });
@@ -413,6 +414,11 @@ WantedBy=multi-user.target"#
                     &exe,
                     false,
                 )?;
+                platform::spawn_proxy_bypass_guard(
+                    cfg.dns.zone.clone(),
+                    ferry_ip,
+                    shutdown_rx.clone(),
+                );
                 let mut ready = false;
                 for _ in 0..8 {
                     if tokio::time::timeout(

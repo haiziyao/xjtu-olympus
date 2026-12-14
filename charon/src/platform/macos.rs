@@ -130,6 +130,93 @@ fn apply_add_bypass_directly_or_defer(zone: &str, ferry_ip: Ipv4Addr) -> (Vec<St
     (deferred_cmds, modified)
 }
 
+/// 解析 `scutil --proxy` 输出：仅当系统代理处于开启状态，且 `ExceptionsList` 缺少任一目标绕过项时返回 `true`
+fn parse_scutil_proxy_missing_bypass(scutil_output: &str, required: &[String]) -> bool {
+    let mut proxy_enabled = false;
+    let mut in_exceptions = false;
+    let mut existing = Vec::new();
+
+    for raw in scutil_output.lines() {
+        let line = raw.trim();
+        if line.starts_with("HTTPEnable :")
+            || line.starts_with("HTTPSEnable :")
+            || line.starts_with("SOCKSEnable :")
+        {
+            if line.split(':').nth(1).is_some_and(|v| v.trim() == "1") {
+                proxy_enabled = true;
+            }
+            continue;
+        }
+        if line.starts_with("ExceptionsList :") {
+            in_exceptions = true;
+            continue;
+        }
+        if in_exceptions {
+            if line == "}" {
+                in_exceptions = false;
+                continue;
+            }
+            if let Some((_, val)) = line.split_once(':') {
+                let item = val.trim();
+                if !item.is_empty() {
+                    existing.push(item.to_string());
+                }
+            }
+        }
+    }
+
+    if !proxy_enabled {
+        return false;
+    }
+
+    required
+        .iter()
+        .any(|req| !existing.iter().any(|cur| cur.eq_ignore_ascii_case(req)))
+}
+
+/// 检查当前 macOS 系统代理是否丢失了 Charon 绕过项（例如 `ifconfig lo0 alias`、切 Wi-Fi 或开关 Clash 时被代理软件重置），
+/// 若丢失则直接通过非特权 `networksetup` 静默补回。返回是否执行了补写。
+pub fn ensure_proxy_bypass_if_missing(zone: &str, ferry_ip: Ipv4Addr) -> bool {
+    let required = vec![zone.to_string(), format!("*.{zone}"), ferry_ip.to_string()];
+    let Ok(out) = Command::new("scutil").arg("--proxy").output() else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    if !parse_scutil_proxy_missing_bypass(&text, &required) {
+        return false;
+    }
+
+    let mut updated_any = false;
+    for svc in list_active_network_services() {
+        let mut current = get_proxy_bypass_domains(&svc);
+        let mut changed = false;
+        for entry in &required {
+            if !current.iter().any(|d| d.eq_ignore_ascii_case(entry)) {
+                current.push(entry.clone());
+                changed = true;
+            }
+        }
+        if changed
+            && Command::new("networksetup")
+                .arg("-setproxybypassdomains")
+                .arg(&svc)
+                .args(&current)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        {
+            state::append_log(
+                "INFO",
+                &format!("检测到系统代理绕过被外部代理软件重置，已自动补回网卡 '{svc}'"),
+            );
+            updated_any = true;
+        }
+    }
+    updated_any
+}
+
 fn apply_remove_bypass_directly_or_defer(
     zone: &str,
     saved_services: &[String],
@@ -200,7 +287,6 @@ fn build_enable_shell_script(
     let mut lines = vec![format!(
         "mkdir -p /etc/resolver && printf '{SENTINEL}\\nnameserver {dns_ip}\\nport {dns_port}\\ntimeout 2\\n' > /etc/resolver/{zone}"
     )];
-    lines.extend(bypass_cmds.iter().cloned());
     lines.push(format!("ifconfig lo0 alias {ferry_ip} up"));
     // 通过 launchctl submit 提交为非持久化内存任务，避免 osascript 退出时回收后台子进程；重启自动消失
     lines.push(format!(
@@ -211,6 +297,7 @@ fn build_enable_shell_script(
         shell_quote(&bridge_exe.to_string_lossy()),
         shell_quote(&token_path.to_string_lossy()),
     ));
+    lines.extend(bypass_cmds.iter().cloned());
     lines.push("dscacheutil -flushcache".to_string());
     lines.join("\n")
 }
@@ -562,5 +649,56 @@ mod tests {
             "cleanup script syntax error: {}",
             String::from_utf8_lossy(&check_cleanup.stderr)
         );
+    }
+
+    #[test]
+    fn scutil_proxy_bypass_detection_works() {
+        let req = vec![
+            "hub.xjtu.cn".to_string(),
+            "*.hub.xjtu.cn".to_string(),
+            "127.0.254.1".to_string(),
+        ];
+
+        let clash_missing = r#"<dictionary> {
+  ExceptionsList : <array> {
+    0 : 127.0.0.1
+    1 : localhost
+    2 : *.local
+  }
+  HTTPEnable : 1
+  HTTPPort : 7890
+}"#;
+        assert!(parse_scutil_proxy_missing_bypass(clash_missing, &req));
+
+        let clash_complete = r#"<dictionary> {
+  ExceptionsList : <array> {
+    0 : 127.0.0.1
+    1 : hub.xjtu.cn
+    2 : *.hub.xjtu.cn
+    3 : 127.0.254.1
+  }
+  HTTPEnable : 1
+}"#;
+        assert!(!parse_scutil_proxy_missing_bypass(clash_complete, &req));
+
+        let clash_partial = r#"<dictionary> {
+  ExceptionsList : <array> {
+    0 : 127.0.0.1
+    1 : *.hub.xjtu.cn
+    2 : 127.0.254.1
+  }
+  SOCKSEnable : 1
+}"#;
+        assert!(parse_scutil_proxy_missing_bypass(clash_partial, &req));
+
+        let proxy_off = r#"<dictionary> {
+  ExceptionsList : <array> {
+    0 : 127.0.0.1
+  }
+  HTTPEnable : 0
+  HTTPSEnable : 0
+  SOCKSEnable : 0
+}"#;
+        assert!(!parse_scutil_proxy_missing_bypass(proxy_off, &req));
     }
 }
