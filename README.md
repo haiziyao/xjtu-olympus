@@ -14,11 +14,11 @@
 
 仓库名取自希腊神话中的**奥林匹斯山（Olympus）**，作为各类自研基础组件的栖息地；首批包含 **3 个核心子项目**：
 
-| 组件 | 神话原型 | 部署位置 | 核心职责 | 文档 |
-|---|---|---|---|---|
-| **atlas** | 阿特拉斯（擎天巨神 / 地图集） | 阿里云轻量服务器（控制面） | 类 Nacos 服务注册与发现中心、来源标记与路由调度；二期扩展类 `frps` 反向隧道接收端 | [atlas/README.md](./atlas/README.md) |
-| **hermes** | 赫尔墨斯（神使 / 边界穿越之神） | 每台校内主机（香橙派等，systemd 自启） | **两部分**：① 校园网 IP 自动探测、健康检查与心跳上报；② 类 `frpc` 的 TCP 反向转发模块（运维 SSH 等） | [hermes/README.md](./hermes/README.md) |
-| **charon** | 卡戎（冥河摆渡人） | 客户端（先独立 Demo，后集成进 `xjtu-login-core`） | 消费端智能路由：查 `atlas` 拿节点 → 优先校内直连（短超时）→ 不通自动降级走学校 WebVPN；远期扩展本地 TUN 分流模式 | [charon/README.md](./charon/README.md) |
+| 图标 | 组件 | 神话原型 | 部署位置 | 核心职责 | 文档 |
+|:---:|---|---|---|---|---|
+| <img src="./assets/icons/atlas.svg" width="44" alt="atlas" /> | **atlas** | 阿特拉斯（擎天巨神 / 地图集） | 阿里云轻量服务器（控制面） | 类 Nacos 服务注册与发现中心、来源标记与路由调度；二期扩展类 `frps` 反向隧道接收端 | [atlas/README.md](./atlas/README.md) |
+| <img src="./assets/icons/hermes.svg" width="44" alt="hermes" /> | **hermes** | 赫尔墨斯（神使 / 边界穿越之神） | 每台校内主机（香橙派等，systemd 自启） | **两部分**：① 校园网 IP 自动探测、健康检查与心跳上报；② 类 `frpc` 的 TCP 反向转发模块（运维 SSH 等） | [hermes/README.md](./hermes/README.md) |
+| <img src="./assets/icons/charon.svg" width="44" alt="charon" /> | **charon** | 卡戎（冥河摆渡人） | 客户端（`charon-core` + `charon-app`） | 底层统一登录与智能路由底座（`charon-core` 供 `charon-app` 与 `XJTU-Login-Core` 共同依赖），优先校内直连、不通自动降级 WebVPN；远期支持 Slint GUI 与本地 TUN | [charon/README.md](./charon/README.md) |
 
 ## 总体架构
 
@@ -50,6 +50,7 @@
 xjtu-olympus/
 ├── Cargo.toml        # Cargo Workspace 根配置与共享依赖
 ├── README.md         # 总览文档（本文件）
+├── assets/icons/     # 三组件 Night Edition 矢量图标（SVG / PNG / 家族预览图）
 ├── docs/             # 需求规格、总架构与三组件详细设计文档
 ├── deploy/           # systemd 部署服务模板
 ├── proto/            # 三端共享协议结构体（只依赖 serde，已完成 v0.1）

@@ -1,3 +1,7 @@
+<p>
+  <img src="../assets/icons/charon.svg" width="72" alt="charon icon" />
+</p>
+
 # charon
 
 > **卡戎（Charon）** —— 冥河摆渡人，负责渡过边界。  

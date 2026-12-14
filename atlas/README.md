@@ -1,3 +1,7 @@
+<p>
+  <img src="../assets/icons/atlas.svg" width="72" alt="atlas icon" />
+</p>
+
 # atlas
 
 > **阿特拉斯（Atlas）** —— 托举天地的擎天巨神，亦意为“地图集”。  

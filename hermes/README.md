@@ -1,3 +1,7 @@
+<p>
+  <img src="../assets/icons/hermes.svg" width="72" alt="hermes icon" />
+</p>
+
 # hermes
 
 > **赫尔墨斯（Hermes）** —— 众神信使兼边界穿越之神。  
