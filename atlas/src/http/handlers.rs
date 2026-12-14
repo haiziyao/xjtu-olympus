@@ -7,8 +7,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use proto::{
-    CatalogResponse, DeregisterRequest, DeregisterResponse, HeartbeatRequest, HeartbeatResponse,
-    NodesResponse, RouteResponse,
+    DeregisterRequest, DeregisterResponse, HeartbeatRequest, HeartbeatResponse, NodesResponse,
+    RouteResponse,
 };
 use serde::Deserialize;
 
@@ -25,12 +25,6 @@ pub struct RouteQuery {
 #[derive(Deserialize)]
 pub struct NodesQuery {
     pub group: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct CatalogQuery {
-    #[serde(default = "proto::default_group")]
-    pub group: String,
 }
 
 /// 1. POST /api/v1/heartbeat（由中间件校验 X-XJTU-Atlas-Secret）
@@ -54,7 +48,7 @@ pub async fn handle_deregister(
     Json(DeregisterResponse { ok })
 }
 
-/// 3. GET /api/v1/route?service=xxx&group=test（公开接口）
+/// 3. GET /api/v1/route?service=xxx&group=test（由中间件校验 X-XJTU-Atlas-Secret）
 pub async fn handle_route(
     State(state): State<AppState>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
@@ -76,27 +70,24 @@ pub async fn handle_route(
     })
 }
 
-/// 4. GET /api/v1/nodes?group=xxx（由中间件校验 X-XJTU-Atlas-Secret）
+/// 4. GET /api/v1/nodes?group=xxx（由中间件校验 X-XJTU-Atlas-Secret，支持 ETag/304，运维观测与 Charon 同步共用）
 pub async fn handle_nodes(
-    State(state): State<AppState>,
-    Query(query): Query<NodesQuery>,
-) -> Json<NodesResponse> {
-    let nodes = state.registry.list_nodes(query.group.as_deref()).await;
-    Json(NodesResponse { nodes })
-}
-
-/// 5. GET /api/v1/catalog?group=test（面向 Charon 的公开只读目录同步接口，支持 ETag/304）
-pub async fn handle_catalog(
     State(state): State<AppState>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Query(query): Query<CatalogQuery>,
+    Query(query): Query<NodesQuery>,
 ) -> Response {
     let client_ip = extract_client_ip(&headers, peer_addr, state.trust_proxy_headers);
     let request_advice = state.classifier.advice(client_ip);
-    let (revision, nodes) = state.registry.catalog(&query.group).await;
+    let (revision, nodes) = state
+        .registry
+        .list_nodes_with_revision(query.group.as_deref())
+        .await;
 
-    let etag = format!("\"rev-{}-{:?}-{}\"", revision, request_advice, client_ip);
+    let group_tag = query.group.as_deref().unwrap_or("*");
+    let etag = format!(
+        "\"rev-{revision}-{group_tag}-{request_advice:?}-{client_ip}\""
+    );
     if headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
@@ -109,8 +100,7 @@ pub async fn handle_catalog(
         return resp;
     }
 
-    let payload = CatalogResponse {
-        group: query.group,
+    let payload = NodesResponse {
         revision,
         client_ip: client_ip.to_string(),
         request_advice,

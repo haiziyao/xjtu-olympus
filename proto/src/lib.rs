@@ -6,9 +6,8 @@ pub const PATH_HEARTBEAT: &str = "/api/v1/heartbeat";
 pub const PATH_DEREGISTER: &str = "/api/v1/deregister";
 pub const PATH_ROUTE: &str = "/api/v1/route";
 pub const PATH_NODES: &str = "/api/v1/nodes";
-pub const PATH_CATALOG: &str = "/api/v1/catalog";
 
-/// 服务注册 / 注销 / 运维接口识别与过滤请求头
+/// 内部服务与客户端统一识别与防扫描请求头
 pub const HEADER_ATLAS_SECRET: &str = "X-XJTU-Atlas-Secret";
 
 /// 默认分组名（未显式指定 group 时自动归入 "test" 组）
@@ -44,12 +43,13 @@ impl fmt::Display for Protocol {
 }
 
 /// 云端给消费端的请求方式建议
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RequestAdvice {
     /// 建议先尝试校内直连
     Direct,
     /// 建议直接走代理（WebVPN）
+    #[default]
     Proxy,
 }
 
@@ -133,30 +133,18 @@ pub struct NodeSummary {
     pub last_seen_secs_ago: u64,
 }
 
-/// 全部在线节点列表响应（GET /api/v1/nodes）
+/// 在线节点列表与目录快照响应（GET /api/v1/nodes，运维观测与 Charon DNS 同步共用，支持 ETag/304）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodesResponse {
-    pub nodes: Vec<NodeSummary>,
-}
-
-/// 面向客户端 DNS/路由同步的只读节点条目（GET /api/v1/catalog）
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CatalogNode {
-    pub node_id: String,
-    pub campus_ip: String,
-    pub services: Vec<LocalService>,
-}
-
-/// 面向客户端的分组目录快照响应（GET /api/v1/catalog?group=...）
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CatalogResponse {
-    #[serde(default = "default_group")]
-    pub group: String,
+    #[serde(default)]
     pub revision: u64,
+    #[serde(default)]
     pub client_ip: String,
+    #[serde(default)]
     pub request_advice: RequestAdvice,
+    #[serde(default)]
     pub ttl: u64,
-    pub nodes: Vec<CatalogNode>,
+    pub nodes: Vec<NodeSummary>,
 }
 
 #[cfg(test)]
@@ -245,6 +233,10 @@ mod tests {
     #[test]
     fn nodes_response_round_trip() {
         let resp = NodesResponse {
+            revision: 3,
+            client_ip: "202.117.12.34".into(),
+            request_advice: RequestAdvice::Direct,
+            ttl: 45,
             nodes: vec![NodeSummary {
                 group: "prod".into(),
                 node_id: "orangepi-1".into(),

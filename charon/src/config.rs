@@ -20,7 +20,7 @@ pub struct DnsConfig {
     pub ferry_ip: Ipv4Addr,
     /// 返回给操作系统的 DNS 记录 TTL（秒），默认 15s
     pub record_ttl_secs: u32,
-    /// 向 Atlas 同步 /api/v1/catalog 的周期，默认 15s
+    /// 向 Atlas 同步 /api/v1/nodes 的周期，默认 15s
     pub sync_interval: Duration,
     /// Atlas 暂时不可达时保留旧快照的宽限期，默认 180s
     pub stale_grace: Duration,
@@ -43,6 +43,8 @@ impl Default for DnsConfig {
 #[derive(Debug, Clone)]
 pub struct CharonConfig {
     pub atlas_url: String,
+    /// 请求 Atlas `/api/v1/*` 时携带的内部识别请求头值（对应 `X-XJTU-Atlas-Secret`）
+    pub atlas_secret: String,
     pub group: String,
     pub webvpn_origin: String,
     pub direct_timeout: Duration,
@@ -56,6 +58,7 @@ impl Default for CharonConfig {
     fn default() -> Self {
         Self {
             atlas_url: DEFAULT_ATLAS_URL.to_string(),
+            atlas_secret: String::new(),
             group: proto::default_group(),
             webvpn_origin: DEFAULT_WEBVPN_ORIGIN.to_string(),
             direct_timeout: Duration::from_millis(800),
@@ -70,6 +73,11 @@ impl Default for CharonConfig {
 impl CharonConfig {
     pub fn with_atlas_url(mut self, url: impl Into<String>) -> Self {
         self.atlas_url = url.into().trim().trim_end_matches('/').to_string();
+        self
+    }
+
+    pub fn with_atlas_secret(mut self, secret: impl Into<String>) -> Self {
+        self.atlas_secret = secret.into().trim().to_string();
         self
     }
 

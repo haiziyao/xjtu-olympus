@@ -188,7 +188,7 @@ mod tests {
     use super::*;
     use crate::config::CharonConfig;
     use hickory_proto::op::Query;
-    use proto::{CatalogNode, CatalogResponse, LocalService, Protocol, RequestAdvice};
+    use proto::{LocalService, NodeSummary, NodesResponse, Protocol, RequestAdvice};
     use std::net::Ipv4Addr;
     use std::time::Duration;
 
@@ -209,23 +209,27 @@ mod tests {
             Ipv4Addr::LOCALHOST,
             Duration::from_secs(180),
         );
-        reg.update_from_catalog(CatalogResponse {
-            group: "prod".into(),
-            revision: 1,
-            client_ip: "202.117.1.1".into(),
-            request_advice: RequestAdvice::Direct,
-            ttl: 45,
-            nodes: vec![CatalogNode {
-                node_id: "orangepi-1".into(),
-                campus_ip: "10.69.254.9".into(),
-                services: vec![LocalService {
-                    service_name: "community-api".into(),
-                    protocol: Protocol::Http,
-                    port: 8080,
-                    healthy: true,
+        reg.update_from_nodes(
+            "prod",
+            NodesResponse {
+                revision: 1,
+                client_ip: "202.117.1.1".into(),
+                request_advice: RequestAdvice::Direct,
+                ttl: 45,
+                nodes: vec![NodeSummary {
+                    group: "prod".into(),
+                    node_id: "orangepi-1".into(),
+                    campus_ip: "10.69.254.9".into(),
+                    services: vec![LocalService {
+                        service_name: "community-api".into(),
+                        protocol: Protocol::Http,
+                        port: 8080,
+                        healthy: true,
+                    }],
+                    last_seen_secs_ago: 1,
                 }],
-            }],
-        })
+            },
+        )
         .await;
 
         let client = CharonClient::new(CharonConfig::default()).unwrap();

@@ -15,6 +15,8 @@ pub struct UserConfig {
     pub password: String,
     #[serde(default = "default_atlas_url")]
     pub atlas_url: String,
+    #[serde(default)]
+    pub atlas_secret: String,
     #[serde(default = "default_group")]
     pub group: String,
     #[serde(default = "default_dns_zone")]
@@ -41,6 +43,7 @@ impl Default for UserConfig {
             username: String::new(),
             password: String::new(),
             atlas_url: default_atlas_url(),
+            atlas_secret: String::new(),
             group: default_group(),
             dns_zone: default_dns_zone(),
             autostart: false,
@@ -116,6 +119,7 @@ mod tests {
             username: "stu001".into(),
             password: "secret".into(),
             atlas_url: "https://atlas.xjtu-launcher.cn".into(),
+            atlas_secret: "test-secret".into(),
             group: "prod".into(),
             dns_zone: "hub.xjtu.cn".into(),
             autostart: true,

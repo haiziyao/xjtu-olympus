@@ -7,7 +7,7 @@ use tracing::{debug, info, warn};
 use crate::client::CharonClient;
 use crate::dns::registry::DynamicDnsRegistry;
 
-/// 周期向 Atlas `/api/v1/catalog` 同步分组节点与服务快照（支持 ETag/304 省流）
+/// 周期向 Atlas `/api/v1/nodes` 同步分组节点与服务快照（支持 ETag/304 省流）
 #[derive(Clone)]
 pub struct AtlasSyncer {
     client: CharonClient,
@@ -34,29 +34,30 @@ impl AtlasSyncer {
             self.last_etag.lock().await.clone()
         };
 
-        match self.client.fetch_catalog(etag.as_deref()).await {
-            Ok(Some((catalog, new_etag))) => {
-                let node_count = catalog.nodes.len();
-                let advice = catalog.request_advice;
-                let rev = catalog.revision;
-                self.registry.update_from_catalog(catalog).await;
+        match self.client.fetch_nodes(etag.as_deref()).await {
+            Ok(Some((nodes_resp, new_etag))) => {
+                let node_count = nodes_resp.nodes.len();
+                let advice = nodes_resp.request_advice;
+                let rev = nodes_resp.revision;
+                let group = &self.client.config().group;
+                self.registry.update_from_nodes(group, nodes_resp).await;
                 *self.last_etag.lock().await = new_etag;
                 info!(
-                    group = %self.client.config().group,
+                    group = %group,
                     revision = rev,
                     nodes = node_count,
                     advice = ?advice,
-                    "已同步 Atlas 私有 DNS 目录快照"
+                    "已同步 Atlas 私有 DNS 节点快照"
                 );
                 true
             }
             Ok(None) => {
                 self.registry.touch_freshness().await;
-                debug!("Atlas 目录无变更 (304 Not Modified)，已续期本地快照");
+                debug!("Atlas 节点列表无变更 (304 Not Modified)，已续期本地快照");
                 true
             }
             Err(err) => {
-                warn!(error = %err, "同步 Atlas 目录失败，继续沿用宽限期内的本地快照");
+                warn!(error = %err, "同步 Atlas 节点列表失败，继续沿用宽限期内的本地快照");
                 false
             }
         }

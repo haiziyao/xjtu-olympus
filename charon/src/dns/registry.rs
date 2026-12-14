@@ -3,7 +3,7 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use proto::{CatalogNode, CatalogResponse, Protocol, RequestAdvice, ServiceInstance};
+use proto::{NodeSummary, NodesResponse, Protocol, RequestAdvice, ServiceInstance};
 use tokio::sync::RwLock;
 
 /// DNS 查询匹配结果
@@ -42,7 +42,7 @@ pub struct CatalogSnapshot {
     pub revision: u64,
     pub client_ip: String,
     pub request_advice: RequestAdvice,
-    pub nodes: Vec<CatalogNode>,
+    pub nodes: Vec<NodeSummary>,
     pub updated_at: Instant,
 }
 
@@ -51,8 +51,8 @@ struct RegistryState {
     ferry_ip: Ipv4Addr,
     route_nonstandard_http_via_ferry: bool,
     snapshot: Option<CatalogSnapshot>,
-    /// label -> CatalogNode
-    nodes_by_label: HashMap<String, CatalogNode>,
+    /// label -> NodeSummary
+    nodes_by_label: HashMap<String, NodeSummary>,
     /// label -> (service_name, healthy instances)
     services_by_label: HashMap<String, (String, Vec<ServiceInstance>)>,
 }
@@ -92,8 +92,8 @@ impl DynamicDnsRegistry {
         guard.route_nonstandard_http_via_ferry = route_nonstandard_http_via_ferry;
     }
 
-    /// 原子更新来自 Atlas `/api/v1/catalog` 的最新目录快照
-    pub async fn update_from_catalog(&self, resp: CatalogResponse) {
+    /// 原子更新来自 Atlas `/api/v1/nodes` 的最新节点与服务快照
+    pub async fn update_from_nodes(&self, group: &str, resp: NodesResponse) {
         let mut nodes_by_label = HashMap::new();
         let mut services_by_label: HashMap<String, (String, Vec<ServiceInstance>)> = HashMap::new();
 
@@ -128,7 +128,7 @@ impl DynamicDnsRegistry {
         }
 
         let snapshot = CatalogSnapshot {
-            group: resp.group,
+            group: group.to_string(),
             revision: resp.revision,
             client_ip: resp.client_ip,
             request_advice: resp.request_advice,
@@ -421,14 +421,14 @@ mod tests {
     use super::*;
     use proto::LocalService;
 
-    fn sample_catalog(advice: RequestAdvice) -> CatalogResponse {
-        CatalogResponse {
-            group: "prod".into(),
+    fn sample_nodes(advice: RequestAdvice) -> NodesResponse {
+        NodesResponse {
             revision: 2,
             client_ip: "114.219.141.2".into(),
             request_advice: advice,
             ttl: 45,
-            nodes: vec![CatalogNode {
+            nodes: vec![NodeSummary {
+                group: "prod".into(),
                 node_id: "orangepi-1".into(),
                 campus_ip: "10.69.254.9".into(),
                 services: vec![
@@ -445,6 +445,7 @@ mod tests {
                         healthy: true,
                     },
                 ],
+                last_seen_secs_ago: 2,
             }],
         }
     }
@@ -458,7 +459,7 @@ mod tests {
         );
 
         // 校内模式：返回真实校园网 IP 10.69.254.9
-        reg.update_from_catalog(sample_catalog(RequestAdvice::Direct))
+        reg.update_from_nodes("prod", sample_nodes(RequestAdvice::Direct))
             .await;
         assert!(matches!(
             reg.lookup_dns("orangepi-1.hub.xjtu.cn.", false).await,
@@ -475,7 +476,7 @@ mod tests {
         );
 
         // 校外模式（或直连冷却）：返回本地摆渡 IP 127.0.0.1
-        reg.update_from_catalog(sample_catalog(RequestAdvice::Proxy))
+        reg.update_from_nodes("prod", sample_nodes(RequestAdvice::Proxy))
             .await;
         assert!(matches!(
             reg.lookup_dns("orangepi-1.hub.xjtu.cn", false).await,

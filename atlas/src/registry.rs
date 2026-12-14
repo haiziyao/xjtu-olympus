@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use proto::{CatalogNode, HeartbeatRequest, LocalService, NodeSummary, ServiceInstance};
+use proto::{HeartbeatRequest, LocalService, NodeSummary, ServiceInstance};
 use tokio::sync::RwLock;
 
 
@@ -119,21 +119,10 @@ impl ServiceRegistry {
         nodes
     }
 
-    /// 返回指定分组的只读目录快照（供 Charon 同步私有 DNS 与路由表）
-    pub async fn catalog(&self, group: &str) -> (u64, Vec<CatalogNode>) {
-        let map = self.map.read().await;
+    /// 返回在线节点列表及当前全局变更版本号（供 `GET /api/v1/nodes` 做 ETag/304 协商缓存）
+    pub async fn list_nodes_with_revision(&self, group: Option<&str>) -> (u64, Vec<NodeSummary>) {
         let rev = self.revision();
-        let mut nodes: Vec<CatalogNode> = map
-            .values()
-            .filter(|node| node.group == group && node.last_seen.elapsed() <= self.ttl)
-            .map(|node| CatalogNode {
-                node_id: node.node_id.clone(),
-                campus_ip: node.campus_ip.clone(),
-                services: node.services.clone(),
-            })
-            .collect();
-        drop(map);
-        nodes.sort_by(|a, b| a.node_id.cmp(&b.node_id));
+        let nodes = self.list_nodes(group).await;
         (rev, nodes)
     }
 

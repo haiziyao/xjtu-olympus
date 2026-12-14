@@ -16,20 +16,20 @@
 
 | 图标 | 组件 | 神话原型 | 部署位置 | 核心职责 | 文档 |
 |:---:|---|---|---|---|---|
-| <img src="./assets/icons/atlas.svg" width="44" alt="atlas" /> | **atlas** | 阿特拉斯（擎天巨神 / 地图集） | 云端控制面（如 2C2G 轻量服务器） | 服务注册中心、心跳保活与 TTL 摘除、出口 IP 校内外判断、`/api/v1/catalog`（`ETag`/`304` 增量目录）与实时 Web 面板 | [atlas/README.md](./atlas/README.md) |
+| <img src="./assets/icons/atlas.svg" width="44" alt="atlas" /> | **atlas** | 阿特拉斯（擎天巨神 / 地图集） | 云端控制面（如 2C2G 轻量服务器） | 4 个统一由 `X-XJTU-Atlas-Secret` 识别的 API（`heartbeat`/`deregister`/`route`/`nodes`，其中 `/nodes` 支持 `ETag`/`304` 增量同步）与自研登录 Web 监控面板 | [atlas/README.md](./atlas/README.md) |
 | <img src="./assets/icons/hermes.svg" width="44" alt="hermes" /> | **hermes** | 赫尔墨斯（神使 / 边界穿越者） | 校内边缘节点（香橙派等，`systemd` 自启） | 自动探测校园网 `10.x` DHCP 地址、定时 TCP 端口健康检查并向 Atlas 上报节点与服务状态 | [hermes/README.md](./hermes/README.md) |
 | <img src="./assets/icons/charon.svg" width="44" alt="charon" /> | **charon** | 卡戎（冥河摆渡人） | 用户端（macOS / Windows / Linux，GUI & 无 UI 纯服务） | **Layer 1 私有 Split DNS** + **Layer 2 七层按 Host/HTTP2 路由** + **本机独立 Root CA 全站 HTTPS** + **WebVPN 自动认证与响应清洗** | [charon/README.md](./charon/README.md) |
 | — | **proto** | 共享契约 | 全组件编译期依赖 | 三端共享的协议结构体（仅依赖 `serde`） | [proto/src/lib.rs](./proto/src/lib.rs) |
 
 ---
 
-## 工作原理（`v0.2.0` 全链路）
+## 工作原理（全链路）
 
 ```text
 浏览器访问 https://welcome.hub.xjtu.cn（无需加端口，不影响普通上网与 Clash）
   │
   ├─① Layer 1 · 私有 Split DNS（仅接管 *.hub.xjtu.cn，域外一律 REFUSED）
-  │    • 实时从 Atlas GET /api/v1/catalog 同步节点与服务目录（ETag / 304 省流）
+  │    • 携带 X-XJTU-Atlas-Secret 从 Atlas GET /api/v1/nodes 同步节点与服务快照（ETag / 304 省流）
   │    • 解析到 Charon 专属回环地址 127.0.254.x（不占用 localhost:80/443）
   │
   ├─② 四层 80 / 443 回环桥接 + 本地 TLS 终结
@@ -67,11 +67,11 @@
 
 ## 快速开始
 
-### 1. 直接下载预编译包（推荐）
+### 1. 预编译发布包（发布稳定版后可用）
 
-前往 **[GitHub Releases (`v0.2.0`)](https://github.com/haiziyao/xjtu-olympus/releases/tag/v0.2.0)** 下载对应平台压缩包（附统一 `SHA256SUMS.txt` 校验）：
+当前项目处于打磨测试期，请优先参考下方「从源码编译」；正式发版后可在 **[GitHub Releases](https://github.com/haiziyao/xjtu-olympus/releases)** 获取以下全平台构建包（附 `SHA256SUMS.txt` 校验）：
 
-| 平台与架构 | 桌面 GUI 版 (`charon-gui`) | 无 UI 纯服务 / CLI 版 | 包体参考 (`v0.2.0`) |
+| 平台与架构 | 桌面 GUI 版 (`charon-gui`) | 无 UI 纯服务 / CLI 版 | 包体参考 |
 |---|---|---|---|
 | **macOS Apple Silicon** (`arm64`) | `charon-gui-aarch64-apple-darwin.tar.gz` | `charon-aarch64-apple-darwin.tar.gz` | GUI ~10.7 MB / CLI ~4.5 MB |
 | **macOS Intel** (`x86_64`) | `charon-gui-x86_64-apple-darwin.tar.gz` | `charon-x86_64-apple-darwin.tar.gz` | GUI ~11.0 MB / CLI ~4.7 MB |
@@ -172,6 +172,6 @@ xjtu-olympus/
 ## 路线图
 
 - [x] **`v0.0` 生产闭环**：`proto`、`atlas`（上线 `https://atlas.xjtu-launcher.cn/`）、`hermes`（上线香橙派边缘节点）与 `charon` 核心直连/WebVPN 路由库。
-- [x] **`v0.1` 两层架构与全平台分发**：Atlas `/api/v1/catalog` 增量同步、Charon Layer 1 私有 Split DNS + Layer 2 按 Host 透明转发、WebVPN 响应反向清洗、Slint 极简 GUI、无 UI 纯服务守护模式与 macOS/Linux/Windows 全平台 GitHub Actions 发版。
+- [x] **`v0.1` 两层架构与全平台分发**：Atlas `GET /api/v1/nodes` 增量同步与统一 `X-XJTU-Atlas-Secret` 识别头、Charon Layer 1 私有 Split DNS + Layer 2 按 Host 透明转发、WebVPN 响应反向清洗、Slint 极简 GUI、无 UI 纯服务守护模式与全平台 CI/Release 流水线。
 - [x] **`v0.2` 全站本地 HTTPS**：每设备独立 Root CA（`NameConstraints` 域隔离）、三平台自动信任与清理、80/443 双端口桥接与 HTTP/2 全程绿锁升级。
 - [ ] **`v0.3` 运维反向隧道与生态集成**：`hermes` + `atlas` 轻量类 `frpc`/`frps` TCP 反向隧道（校外 SSH/VNC 运维接入），并将 `charon` 内核集成进 `XJTU-Login-Core` / `XJTU-Launcher`。

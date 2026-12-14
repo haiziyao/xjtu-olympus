@@ -74,6 +74,7 @@ export component CharonWindow inherits Window {
     in-out property <bool> captcha-visible: false;
     in-out property <image> captcha-image;
     in-out property <string> atlas-url: "https://atlas.xjtu-launcher.cn";
+    in-out property <string> atlas-secret: "";
 
     in-out property <bool> logged-in: false;
     in-out property <string> logged-in-user: "";
@@ -317,6 +318,21 @@ export component CharonWindow inherits Window {
                         placeholder-text: "https://atlas.xjtu-launcher.cn";
                         enabled: !root.busy;
                         height: 36px;
+                        edited => { root.config-changed(); }
+                        accepted => { root.config-changed(); }
+                    }
+                    Text {
+                        text: "Atlas 识别密钥 (X-XJTU-Atlas-Secret)";
+                        color: #94a3b8;
+                        font-size: 11.5px;
+                        font-weight: 500;
+                    }
+                    LineEdit {
+                        text <=> root.atlas-secret;
+                        placeholder-text: "选填（与 Atlas 配置一致）";
+                        input-type: InputType.password;
+                        enabled: !root.busy;
+                        height: 34px;
                         edited => { root.config-changed(); }
                         accepted => { root.config-changed(); }
                     }

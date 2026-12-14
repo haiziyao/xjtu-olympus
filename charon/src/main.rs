@@ -38,6 +38,10 @@ struct Cli {
     #[arg(long, global = true)]
     atlas: Option<String>,
 
+    /// Atlas 内部识别请求头值 X-XJTU-Atlas-Secret（也可用配置文件或环境变量 CHARON_ATLAS_SECRET）
+    #[arg(long, global = true)]
+    atlas_secret: Option<String>,
+
     /// 服务分组名（默认 "prod"，覆盖配置文件）
     #[arg(short, long, global = true)]
     group: Option<String>,
@@ -225,6 +229,12 @@ async fn async_main() -> Result<()> {
                 file_cfg.atlas_url.clone()
             }
         });
+    let atlas_secret = cli
+        .atlas_secret
+        .clone()
+        .or_else(|| std::env::var("CHARON_ATLAS_SECRET").ok())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| file_cfg.atlas_secret.clone());
     let group = cli
         .group
         .clone()
@@ -262,6 +272,7 @@ async fn async_main() -> Result<()> {
 
     let mut cfg = CharonConfig::default()
         .with_atlas_url(&atlas_url)
+        .with_atlas_secret(&atlas_secret)
         .with_group(&group)
         .with_dns_zone(&zone);
     cfg.webvpn_origin = cli.webvpn.trim().trim_end_matches('/').to_string();

@@ -48,8 +48,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let saved = UserConfig::load_or_default();
+    let initial_secret = if saved.atlas_secret.trim().is_empty() {
+        std::env::var("CHARON_ATLAS_SECRET").unwrap_or_default()
+    } else {
+        saved.atlas_secret.clone()
+    };
     let mut cfg = CharonConfig::default()
         .with_atlas_url(&saved.atlas_url)
+        .with_atlas_secret(&initial_secret)
         .with_group(&saved.group)
         .with_dns_zone(&saved.dns_zone);
     cfg.dns.ferry_ip = FERRY_LOOPBACK_IP;
@@ -61,15 +67,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let channel_shutdown: Arc<Mutex<Option<watch::Sender<bool>>>> = Arc::new(Mutex::new(None));
     let pending_captcha: Arc<Mutex<Option<CaptchaChallenge>>> = Arc::new(Mutex::new(None));
     let active_portal_url: Arc<Mutex<String>> =
-        Arc::new(Mutex::new(format!("http://welcome.{zone}")));
+        Arc::new(Mutex::new(format!("https://welcome.{zone}")));
 
     let ui = CharonWindow::new()?;
     ui.set_username(saved.username.clone().into());
     ui.set_password(saved.password.clone().into());
     ui.set_atlas_url(saved.atlas_url.clone().into());
+    ui.set_atlas_secret(initial_secret.into());
     ui.set_autostart_enabled(platform::autostart_enabled());
 
-    // 后台立即拉取一次 Atlas 目录以刷新顶部状态胶囊
+    // 后台立即拉取一次 Atlas 节点快照以刷新顶部状态胶囊
     spawn_status_sync(&rt_handle, ui.as_weak(), client.clone(), registry.clone());
 
     // 1. 任意输入框变动即自动落盘到 ~/.config/xjtu-olympus/charon.toml (0600)
@@ -83,10 +90,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_config_changed(move || {
             let Some(ui) = ui_weak.upgrade() else { return };
             let atlas_url = ui.get_atlas_url().to_string();
+            let atlas_secret = ui.get_atlas_secret().to_string();
             let user_cfg = UserConfig {
                 username: ui.get_username().to_string(),
                 password: ui.get_password().to_string(),
                 atlas_url: atlas_url.clone(),
+                atlas_secret: atlas_secret.clone(),
                 group: group.clone(),
                 dns_zone: zone.clone(),
                 autostart: ui.get_autostart_enabled(),
@@ -98,20 +107,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             let trimmed = atlas_url.trim().to_string();
-            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-                let client = client.clone();
-                let registry = registry.clone();
-                let ui_weak = ui.as_weak();
-                rt.spawn(async move {
+            let trimmed_secret = atlas_secret.trim().to_string();
+            let client = client.clone();
+            let registry = registry.clone();
+            let ui_weak = ui.as_weak();
+            rt.spawn(async move {
+                let mut need_sync = false;
+                if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
                     let prev = client.atlas_url().await;
                     let next = trimmed.trim_end_matches('/').to_string();
                     if prev != next {
                         platform::state::append_log("INFO", &format!("切换 Atlas 地址 -> {next}"));
                         client.set_atlas_url(&next).await;
-                        sync_once_and_update_pill(ui_weak, client, registry).await;
+                        need_sync = true;
                     }
-                });
-            }
+                }
+                if client.atlas_secret().await != trimmed_secret {
+                    platform::state::append_log("INFO", "已更新 Atlas 识别头密钥");
+                    client.set_atlas_secret(&trimmed_secret).await;
+                    need_sync = true;
+                }
+                if need_sync {
+                    sync_once_and_update_pill(ui_weak, client, registry).await;
+                }
+            });
         });
     }
 
@@ -133,6 +152,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 username: username.clone(),
                 password: password.clone(),
                 atlas_url: ui.get_atlas_url().to_string(),
+                atlas_secret: ui.get_atlas_secret().to_string(),
                 group: group.clone(),
                 dns_zone: zone.clone(),
                 autostart: ui.get_autostart_enabled(),
@@ -247,6 +267,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         username: ui.get_username().to_string(),
                         password: ui.get_password().to_string(),
                         atlas_url: ui.get_atlas_url().to_string(),
+                        atlas_secret: ui.get_atlas_secret().to_string(),
                         group: group.clone(),
                         dns_zone: zone.clone(),
                         autostart: next,

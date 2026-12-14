@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use proto::{CatalogResponse, Protocol, RequestAdvice, RouteResponse, ServiceInstance};
+use proto::{NodesResponse, Protocol, RequestAdvice, RouteResponse, ServiceInstance};
 use reqwest::{Client, StatusCode, header};
 use tokio::sync::RwLock;
 use tracing::{debug, warn};
@@ -20,6 +20,7 @@ use crate::transport::{CharonRequest, CharonResponse};
 pub struct CharonClient {
     config: CharonConfig,
     atlas_url: Arc<RwLock<String>>,
+    atlas_secret: Arc<RwLock<String>>,
     http: Client,
     direct_http: Client,
     cache: RouterCache,
@@ -46,9 +47,11 @@ impl CharonClient {
         let atlas_url = Arc::new(RwLock::new(
             config.atlas_url.trim().trim_end_matches('/').to_string(),
         ));
+        let atlas_secret = Arc::new(RwLock::new(config.atlas_secret.trim().to_string()));
         Ok(Self {
             config,
             atlas_url,
+            atlas_secret,
             http,
             direct_http,
             cache,
@@ -71,6 +74,16 @@ impl CharonClient {
 
     pub async fn atlas_url(&self) -> String {
         self.atlas_url.read().await.clone()
+    }
+
+    /// 运行时热更新 Atlas 内部识别请求头值（`X-XJTU-Atlas-Secret`）
+    pub async fn set_atlas_secret(&self, secret: &str) {
+        *self.atlas_secret.write().await = secret.trim().to_string();
+        self.cache.invalidate_all().await;
+    }
+
+    pub async fn atlas_secret(&self) -> String {
+        self.atlas_secret.read().await.clone()
     }
 
     /// 使用西交 NetID + 密码登录统一身份认证并换取 WebVPN 会话
@@ -147,10 +160,13 @@ impl CharonClient {
             .append_pair("group", &self.config.group)
             .append_pair("service", service_name);
 
-        let resp = self
-            .http
-            .get(url.clone())
-            .timeout(Duration::from_secs(5))
+        let secret = self.atlas_secret.read().await.clone();
+        let mut req = self.http.get(url.clone()).timeout(Duration::from_secs(5));
+        if !secret.is_empty() {
+            req = req.header(proto::HEADER_ATLAS_SECRET, secret);
+        }
+
+        let resp = req
             .send()
             .await
             .map_err(|e| CharonError::AtlasQuery(format!("{url}: {e}")))?
@@ -253,19 +269,23 @@ impl CharonClient {
         .await
     }
 
-    /// 拉取指定分组的完整只读目录快照（供私有 DNS 与 Host 路由同步，支持 ETag/304）
-    pub async fn fetch_catalog(
+    /// 拉取指定分组的在线节点与服务快照（调用 `GET /api/v1/nodes`，支持 ETag/304）
+    pub async fn fetch_nodes(
         &self,
         if_none_match: Option<&str>,
-    ) -> Result<Option<(CatalogResponse, Option<String>)>, CharonError> {
+    ) -> Result<Option<(NodesResponse, Option<String>)>, CharonError> {
         let base = self.atlas_url.read().await.clone();
-        let mut url = Url::parse(&format!("{base}{}", proto::PATH_CATALOG))
+        let secret = self.atlas_secret.read().await.clone();
+        let mut url = Url::parse(&format!("{base}{}", proto::PATH_NODES))
             .map_err(|e| CharonError::InvalidUrl(e.to_string()))?;
 
         url.query_pairs_mut()
             .append_pair("group", &self.config.group);
 
         let mut req = self.http.get(url.clone()).timeout(Duration::from_secs(5));
+        if !secret.is_empty() {
+            req = req.header(proto::HEADER_ATLAS_SECRET, secret);
+        }
         if let Some(etag) = if_none_match {
             req = req.header(header::IF_NONE_MATCH, etag);
         }
@@ -289,12 +309,12 @@ impl CharonClient {
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
 
-        let catalog = resp
-            .json::<CatalogResponse>()
+        let nodes_resp = resp
+            .json::<NodesResponse>()
             .await
-            .map_err(|e| CharonError::AtlasQuery(format!("解析目录快照失败: {e}")))?;
+            .map_err(|e| CharonError::AtlasQuery(format!("解析节点快照失败: {e}")))?;
 
-        Ok(Some((catalog, etag)))
+        Ok(Some((nodes_resp, etag)))
     }
 
     /// 针对单个已知实例执行自动路由（校内短超时直连，失败触发冷却并降级 WebVPN）
