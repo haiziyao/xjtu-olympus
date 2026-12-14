@@ -80,14 +80,14 @@ xjtu-olympus/
 - **远期畅想（v1.x）**：
   - 为 `charon` 增加本地 TUN 分流虚拟网卡模式，登录后按域名规则（如 `*.xjtu-launcher.cn`）系统级接管流量并自动直连/降级。
 
-## 实测资源占用（`v0.0.1` 生产环境）
+## 实测资源占用（`v0.0.1` 单线程生产环境）
 
-基于静态链接 `musl` Release 二进制（纯 `rustls`，零外部运行库依赖）在真实生产环境连续运行后的 `ps` / `/proc/<pid>/status` 实测值：
+基于静态链接 `musl` Release 二进制（纯 `rustls` + Tokio `current_thread` 单线程事件循环，零外部运行库依赖）在真实生产环境运行后的 `ps` / `/proc/<pid>/status` 实测值：
 
 | 组件 | 部署环境 | 架构 / 产物大小 | CPU 占用 | 常驻内存（`VmRSS`） | 峰值内存（`VmHWM`） | 线程数 |
 |---|---|---|---|---|---|---|
-| **atlas** | 阿里云轻量（2C2G, Alibaba Cloud Linux 3） | `x86_64-musl` / `1.4 MB` | `0.0%` | **4.5 MB** (`4636 kB`) | `4.7 MB` (`4792 kB`) | `3` |
-| **hermes** | 香橙派 1（openEuler, 校园网 `wlan0`） | `aarch64-musl` / `2.3 MB` | `0.0%` | **3.9 MB** (`4028 kB`) | `3.9 MB` (`4028 kB`) | `5` |
+| **atlas** | 阿里云轻量（2C2G, Alibaba Cloud Linux 3） | `x86_64-musl` / `1.4 MB` | `0.0%` | **2.6 MB** (`2644 kB`) | `2.6 MB` (`2708 kB`) | **`1`** |
+| **hermes** | 香橙派 1（openEuler, 校园网 `wlan0`, 监控 5 项服务） | `aarch64-musl` / `2.3 MB` | `0.0%`（稳态） | **4.0 MB** (`4064 kB`) | `4.0 MB` (`4064 kB`) | **`1~2`**（DNS 临时阻塞池） |
 
 ## 当前状态
 
