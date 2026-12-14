@@ -15,5 +15,3 @@ clap.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 ipnet.workspace = true
-rand.workspace = true
-hex.workspace = true

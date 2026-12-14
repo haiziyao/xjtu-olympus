@@ -15,7 +15,7 @@ use tracing::info;
 
 use crate::client_ip::CampusClassifier;
 use crate::config::AtlasConfig;
-use crate::http::{AppState, build_router, web::WebSessionStore};
+use crate::http::{AppState, build_router, web::encode_basic_auth};
 use crate::registry::ServiceRegistry;
 
 
@@ -57,9 +57,7 @@ async fn main() -> Result<()> {
         registry,
         classifier,
         atlas_secret: Arc::from(cfg.atlas_secret.as_str()),
-        web_username: Arc::from(cfg.web_username.as_str()),
-        web_password: Arc::from(cfg.web_password.as_str()),
-        web_sessions: WebSessionStore::new(),
+        web_basic_auth: Arc::from(encode_basic_auth(&cfg.web_username, &cfg.web_password)),
         ttl: cfg.ttl,
         trust_proxy_headers: cfg.trust_proxy_headers,
     };
