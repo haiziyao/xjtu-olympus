@@ -15,7 +15,7 @@ use tracing::info;
 
 use crate::client_ip::CampusClassifier;
 use crate::config::AtlasConfig;
-use crate::http::{AppState, build_router};
+use crate::http::{AppState, build_router, web::encode_basic_auth};
 use crate::registry::ServiceRegistry;
 
 
@@ -57,6 +57,7 @@ async fn main() -> Result<()> {
         registry,
         classifier,
         atlas_secret: Arc::from(cfg.atlas_secret.as_str()),
+        web_basic_auth: Arc::from(encode_basic_auth(&cfg.web_username, &cfg.web_password)),
         ttl: cfg.ttl,
         trust_proxy_headers: cfg.trust_proxy_headers,
     };
@@ -87,7 +88,7 @@ const BANNER: &str = r#"
 fn print_banner(cfg: &AtlasConfig) {
     println!("\x1b[36m{BANNER}\x1b[0m :: XJTU Olympus ::  \x1b[33m(atlas v{})\x1b[0m", env!("CARGO_PKG_VERSION"));
     println!(
-        "  Listen: http://{}  |  TTL: {}s  |  Proxy headers: {}\n",
-        cfg.listen_address, cfg.ttl, cfg.trust_proxy_headers
+        "  Listen: http://{}  |  Dashboard: http://{}/  |  TTL: {}s  |  Proxy headers: {}\n",
+        cfg.listen_address, cfg.listen_address, cfg.ttl, cfg.trust_proxy_headers
     );
 }

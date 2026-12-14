@@ -19,6 +19,10 @@ pub struct AtlasConfig {
     pub atlas_secret: String,
     #[serde(default)]
     pub trust_proxy_headers: bool,
+    #[serde(default = "default_web_username")]
+    pub web_username: String,
+    #[serde(default = "default_web_password")]
+    pub web_password: String,
 }
 
 
@@ -28,6 +32,12 @@ impl AtlasConfig{
         let config:AtlasConfig = toml::from_str(&file).with_context(||format!("Bad str cannot be convert to be Config:{file}"))?;
         if config.ttl == 0  {bail!("ttl must bigger than 0")};
         if config.evict_interval == 0 {bail!("evict_interval must bigger than 0")};
+        if config.web_username.trim().is_empty() {
+            bail!("web_username 不能为空");
+        }
+        if config.web_password.trim().is_empty() {
+            bail!("web_password 不能为空");
+        }
         Ok(config)
         
     }
@@ -56,6 +66,14 @@ fn default_atlas_secret() -> String{
     "X-XJTU-Atlas-Secret".to_string()
 }
 
+fn default_web_username() -> String {
+    "atlas".to_string()
+}
+
+fn default_web_password() -> String {
+    "atlas".to_string()
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -69,6 +87,8 @@ mod tests {
         assert_eq!(config.ttl, 45);
         assert_eq!(config.evict_interval, 10);
         assert!(config.trust_proxy_headers);
+        assert_eq!(config.web_username, "atlas");
+        assert_eq!(config.web_password, "atlas");
         assert_eq!(config.parse_campus_nets().unwrap().len(), 1);
     }
 
@@ -81,6 +101,8 @@ mod tests {
             campus_cidrs: vec!["not-a-cidr".into()],
             atlas_secret: default_atlas_secret(),
             trust_proxy_headers: false,
+            web_username: default_web_username(),
+            web_password: default_web_password(),
         };
         assert!(cfg.parse_campus_nets().is_err());
     }

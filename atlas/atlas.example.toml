@@ -19,3 +19,7 @@ campus_cidrs = [
 
 # 仅当 atlas 运行在可信反向代理（如本机 Nginx）后时开启
 trust_proxy_headers = true
+
+# Web 在线节点监控面板（GET /）的 HTTP Basic Auth 账号密码（不填默认均为 "atlas"）
+web_username = "atlas"
+web_password = "atlas"
