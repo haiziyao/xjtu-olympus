@@ -1,2 +1,4 @@
-pub mod health;
-pub mod heartbeat;
+mod health;
+mod heartbeat;
+
+pub use heartbeat::HeartbeatReporter;

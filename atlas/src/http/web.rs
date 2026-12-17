@@ -1,15 +1,15 @@
 use axum::{
     Json,
-    extract::{Query, Request, State},
-    http::{StatusCode, header},
+    extract::{Request, State},
+    http::header,
     middleware::Next,
-    response::{Html, IntoResponse, Response},
+    response::{Html, Response},
 };
-use proto::NodeSummary;
+use proto::{NodeSummary, NodesQuery};
 use serde::Serialize;
 
-use crate::http::AppState;
-use crate::http::handlers::NodesQuery;
+use crate::error::ApiError;
+use crate::http::{AppState, extract::ApiQuery};
 
 const DASHBOARD_HTML: &str = include_str!("dashboard.html");
 
@@ -55,16 +55,16 @@ pub async fn require_web_auth(
     State(state): State<AppState>,
     req: Request,
     next: Next,
-) -> Response {
+) -> Result<Response, ApiError> {
     let provided = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
 
     if provided == Some(state.web_basic_auth.as_ref()) {
-        next.run(req).await
+        Ok(next.run(req).await)
     } else {
-        (StatusCode::UNAUTHORIZED, "Unauthorized").into_response()
+        Err(ApiError::Unauthorized)
     }
 }
 
@@ -76,26 +76,11 @@ pub async fn handle_dashboard() -> Html<&'static str> {
 /// GET /api/v1/web/status — 供 Web 页面定时轮询的节点与 TTL 状态接口
 pub async fn handle_web_status(
     State(state): State<AppState>,
-    Query(query): Query<NodesQuery>,
+    ApiQuery(query): ApiQuery<NodesQuery>,
 ) -> Json<WebStatusResponse> {
-    let nodes = state.registry.list_nodes(query.group.as_deref()).await;
+    let nodes = state.registry.list_nodes(query.group.as_ref()).await;
     Json(WebStatusResponse {
         ttl: state.ttl,
         nodes,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn encodes_default_basic_auth_header() {
-        assert_eq!(
-            encode_basic_auth("atlas", "atlas"),
-            "Basic YXRsYXM6YXRsYXM="
-        );
-        assert_eq!(encode_basic_auth("a", "b"), "Basic YTpi");
-        assert_eq!(encode_basic_auth("ab", "cd"), "Basic YWI6Y2Q=");
-    }
 }

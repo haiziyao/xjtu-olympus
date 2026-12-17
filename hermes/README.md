@@ -13,38 +13,22 @@
 
 ### 部分 A：服务注册与心跳上报模块（v0.1）
 - **校园网 IP 自动探测**：自动识别本机校园网网卡（如 `wlan0`/`eth0`）当前通过 DHCP 拿到的内网 IP，无需手工固定物理网卡 IP；DHCP 换地址后下一次心跳自动刷新到云端 `atlas`。
-- **本地服务健康检查**：按配置定期探测本机声明的服务端口（如 `127.0.0.1:8080`），服务异常时停止上报健康状态，避免客户端请求落到故障节点。
-- **定时心跳上报**：携带 `node_id`、服务列表、最新校园网 `IP:Port` 与鉴权 Token，定时向云端 `atlas` 注册与续租。
+- **本地服务健康检查**按配置逐个探测服务。失败的服务仍随心跳上报，标记为 `healthy = false`，其余服务继续探活。
+- **定时心跳上报**使用 `X-XJTU-Atlas-Secret` 请求头鉴权，向 Atlas 上报分组、节点、当前校园网 IP 和服务列表。
 
 ### 部分 B：类 `frpc` 的 TCP 反向转发模块（v0.2）
 - **运维端口穿透**：主动向云端 `atlas` 建立反向加密长连接，将本机指定 TCP 端口（如 SSH `22` 端口或特定调试端口）映射到云端暴露端口。
 - **断线自动重连**：适配校园网偶发断流或 DHCP 租期刷新，支持指数退避重连与心跳保活。
 - **替代手工隧道**：上线后可统一替代每台机器单独维护的 `pi-tunnel.service` 等手工 SSH 反向隧道脚本。
 
-## 预期配置示例（`hermes.toml` 草案）
+## 配置与启动
 
-```toml
-node_id = "orangepi-1"
-atlas_url = "https://atlas.xjtu-launcher.cn"
-token = "your-cluster-token"
-heartbeat_interval_secs = 15
+复制 [hermes.example.toml](./hermes.example.toml) 为 `hermes.toml`，按节点修改配置。默认读取当前目录下的 `hermes.toml`，也可用 `hermes -c /etc/xjtu-olympus/hermes.toml` 或 `--config` 指定路径。
 
-# 可选：指定用于探测校园网 IP 的网卡（不填则自动推断默认出口网卡）
-campus_interface = "wlan0"
-
-# 部分 A：注册给校内直连 / WebVPN 访问的业务服务
-[[services]]
-name = "community-api"
-local_addr = "127.0.0.1:8080"
-campus_port = 8080
-health_check = "http://127.0.0.1:8080/health"
-
-# 部分 B（v0.2）：经云端反向转发的运维 TCP 端口
-[[tunnels]]
-name = "ssh"
-local_addr = "127.0.0.1:22"
-remote_port = 2222
-```
+- `atlas_url` 填写 HTTP 或 HTTPS 基础地址，可带路径前缀，不能含查询参数或片段。为防止转发密钥，心跳和注销请求不跟随重定向。收到 HTTP 401 时检查两端的 `atlas_secret` 是否一致。
+- `group` 默认是 `test`。分组、节点和服务名会去除首尾空白并转为小写。同一节点内的服务名必须唯一。
+- `heartbeat_interval` 默认 15 秒。启动后立即上报，单次心跳请求超时为 5 秒。上报失败后等待一个配置周期再试。
+- `health_check_timeout_ms` 默认 1500 毫秒。配置 `health_check` 时，以 HTTP GET 返回 2xx 为健康。省略或留空时，检查 `127.0.0.1:{port}` 的 TCP 连通性。
 
 ## 部署形态
 
