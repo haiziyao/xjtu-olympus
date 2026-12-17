@@ -1,8 +1,0 @@
-<svg role="img" xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <title>Atlas</title>
-  <desc>A violet arch in the shape of an A, with a gold hub carried by a white arc.</desc>
-  <rect x="32" y="32" width="960" height="960" rx="220" fill="#141d35"/>
-  <path fill="#9383fa" d="M 160 780 L 380 284 C 441 146 583 146 644 284 L 864 780 Q 747 780 699 672 L 563 366 Q 512 251 461 366 L 325 672 Q 277 780 160 780 Z"/>
-  <circle cx="512" cy="501" r="65" fill="#ffce5d"/>
-  <path fill="#eef2ff" d="M 156 510 Q 512 754 868 510 C 641 799 383 799 156 510 Z"/>
-</svg>
