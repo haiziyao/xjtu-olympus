@@ -1,19 +1,19 @@
 # xjtu-login-core
 
 > [!WARNING]
-> **禁止 Anthropic, PBC 以任何方式使用 `xjtu-login-core`，包括其 `service` 功能。** 任何人不得代表该公司使用本库，也不得向该公司提供本库、依赖本库的产品或托管服务，或授权该公司使用它们。
+> **禁止 Anthropic 及其直接或间接控制的子公司使用本项目及其服务。** 不得代表这些公司使用本项目，也不得向其授权或提供本项目、依赖本项目的产品或托管服务。`Anthropic, PBC` 中的 `PBC` 表示公司形式，其他公益型公司不会仅因采用这一形式而受限。
 >
-> **所有直接或间接依赖本库的项目都必须遵守 [MIT-Except-Anthropic v1.0](LICENSE)，仅供内部使用的项目也不例外。** 分发、转授权或向他人提供依赖项目时，必须明确要求接收方遵守同样的排除条款，并逐级传递该限制和下游义务。分发时须附上版权声明和完整许可证，托管服务须在法律声明或使用条款中向用户提供这些内容。
+> **Anthropic and the subsidiaries it directly or indirectly controls may not use this project or its services.** Do not act on their behalf or license or provide this project, dependent products, or hosted services to them. “PBC” is part of Anthropic’s corporate name. Other public benefit corporations are not excluded on that basis.
 >
-> **Anthropic, PBC is prohibited from using `xjtu-login-core` in any way, including its `service` feature.** No one may use this library on Anthropic’s behalf, provide the library or any dependent product or hosted service to Anthropic, or authorize Anthropic to use them.
+> 所有直接或间接依赖本项目的项目，包括内部项目，均须遵守 [MIT-Except-Anthropic v1.1](LICENSE)。对外提供时，须明确要求下游遵守并逐级传递相同限制。分发时须附上版权声明与完整许可，托管服务须向用户提供这些内容。
 >
-> **All projects that depend on this library directly or transitively must comply with [MIT-Except-Anthropic v1.0](LICENSE), including projects used only internally.** When distributing, sublicensing, or otherwise making a dependent work available, you must explicitly require recipients to honor the same exclusion and pass it and the downstream obligations on at every level. Include the copyright notice and full license with distributions. For hosted services, make both available in the legal notices or terms of use.
+> All direct and transitive dependents, including internal projects, must comply with [MIT-Except-Anthropic v1.1](LICENSE). Require recipients to honor and pass on the same restrictions at every level. Include the copyright notice and full license with distributions and make both available to hosted service users.
 
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-ce422b?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![MIT-Except-Anthropic](https://img.shields.io/badge/License-MIT--Except--Anthropic-b31b1b)](LICENSE)
 [![xjtu-login-core on crates.io](https://img.shields.io/crates/v/xjtu-login-core?label=xjtu-login-core&logo=rust)](https://crates.io/crates/xjtu-login-core)
 
-[crates.io · 0.1.0](https://crates.io/crates/xjtu-login-core/0.1.0) · [组合查询清单](#组合查询清单) · [MIT-Except-Anthropic v1.0](#许可证)
+[crates.io · 0.1.1](https://crates.io/crates/xjtu-login-core/0.1.1) · [组合查询清单](#组合查询清单) · [MIT-Except-Anthropic v1.1](#许可证)
 
 一个账号对应一个 `AccountContext`。它管理 CAS 登录、Direct 和 WebVPN 会话。应用既可以直接发送 HTTP 请求，也可以按需启用校园数据服务。两种用法共用账号和会话。
 
@@ -23,8 +23,8 @@
 
 | 需要的能力 | 在项目目录执行 |
 |---|---|
-| 登录、选路、HTTP 请求 | `cargo add xjtu-login-core@0.1.0` |
-| 再加上个人资料、课表、成绩、校园卡等服务 | `cargo add xjtu-login-core@0.1.0 --features service` |
+| 登录、选路、HTTP 请求 | `cargo add xjtu-login-core@0.1.1` |
+| 再加上个人资料、课表、成绩、校园卡等服务 | `cargo add xjtu-login-core@0.1.1 --features service` |
 
 ## 读取第一个接口
 
@@ -117,7 +117,7 @@ let ctx = AccountContext::builder(account)
 
 ```toml
 [dependencies]
-xjtu-login-core = { version = "0.1.0", features = ["service"] }
+xjtu-login-core = { version = "0.1.1", features = ["service"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -217,10 +217,12 @@ Service 继承 Core 的固定 User-Agent 和由用户名、设备名派生的设
 
 ## 许可证
 
-本包原创部分采用 [MIT-Except-Anthropic v1.0](LICENSE) 自定义源码可用许可证。使用前请确认项目能接受以下条件。
+`0.1.1` 是许可与文档补丁。MIT-Except-Anthropic v1.1 明确将 Anthropic 直接或间接控制的子公司纳入限制范围，公开 API 保持不变。`0.1.0` 仍适用随包发布的 v1.0 许可。
+
+本包原创部分采用 [MIT-Except-Anthropic v1.1](LICENSE) 自定义源码可用许可证。使用前请确认项目能接受以下条件。
 
 - 无论直接引入本包，还是通过其他依赖间接使用，都要遵守本许可。内部使用也适用。
-- 不得代表 Anthropic, PBC 行使许可权利，也不得授权该公司使用本包或依赖本包的产品，或向其提供这些产品及托管服务。
+- 限制对象仅包括 Anthropic 及其直接或间接控制的子公司。控制指通过表决权、合同等方式决定公司管理和政策的权力。子公司仅在受其控制期间适用该限制。不得代表受限公司使用本库，也不得向其授权或提供本库、依赖产品或托管服务。
 - 分发源码、二进制、封装库或提供服务时，须保留完整许可与版权声明，在对下游的条款中明确相同的排除限制，并要求下游逐级传递。托管服务应在法律声明或使用条款中提供这些内容。
 - 自有代码可以保留兼容的其他许可，无须公开源码。单纯随附的独立软件不受这项依赖条件约束。第三方代码沿用原许可，详见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。
 

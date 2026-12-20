@@ -1,10 +1,10 @@
-MIT-Except-Anthropic License v1.0
+MIT-Except-Anthropic License v1.1
 
 Copyright (c) 2026 haiziyao
 
 This custom license covers the original portions of the accompanying
 software and documentation (the "Software"). Third-party material retains
-its own license terms. See THIRD_PARTY_NOTICES.
+its own license terms. See THIRD_PARTY_NOTICES where provided.
 
 Permission is hereby granted, free of charge, to any person or entity
 obtaining a copy of the Software, except as provided below, to use, copy,
@@ -20,14 +20,21 @@ conditions.
    distributions, static and dynamic linking, and use through a wrapper
    or intermediate dependency.
 
-2. Exclusion of Anthropic
+2. Exclusion of Anthropic and its subsidiaries
 
-   No rights under this license are granted to Anthropic, PBC. You may
-   not exercise rights under this license on behalf of Anthropic, PBC,
-   or authorize Anthropic, PBC to use, copy, modify, distribute, or
-   otherwise exploit the Software or a Dependent Work. You may not
-   provide the Software or a Dependent Work to Anthropic, PBC, including
-   through a hosted service.
+   "Excluded Entity" means only Anthropic, PBC ("Anthropic") and each
+   subsidiary that Anthropic directly or indirectly controls, for as long
+   as that control exists. Control means the power to direct an entity's
+   management and policies through voting rights, contract, or otherwise.
+   "PBC" is part of Anthropic's corporate name. No other entity is excluded
+   merely because it is a public benefit corporation.
+
+   No rights under this license are granted to any Excluded Entity.
+   You may not exercise rights under this license on behalf of an Excluded
+   Entity or authorize an Excluded Entity to use, copy, modify, distribute,
+   or otherwise exploit the Software or a Dependent Work. You may not
+   provide the Software or a Dependent Work to any Excluded Entity,
+   including through a hosted service.
 
 3. Downstream obligations
 
