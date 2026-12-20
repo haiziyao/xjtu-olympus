@@ -22,10 +22,10 @@ async fn bind() -> Result<(Ipv4Addr, TcpListener, UdpSocket), String> {
             rand::random::<u8>() % 252 + 3
         };
         let ip = Ipv4Addr::new(127, 0, 0, last);
-        if let Ok(tcp) = TcpListener::bind((ip, 443)).await {
-            if let Ok(udp) = UdpSocket::bind((ip, 53)).await {
-                return Ok((ip, tcp, udp));
-            }
+        if let Ok(tcp) = TcpListener::bind((ip, 443)).await
+            && let Ok(udp) = UdpSocket::bind((ip, 53)).await
+        {
+            return Ok((ip, tcp, udp));
         }
     }
     Err("独立回环 443 或 DNS 53 已被占用，未修改系统".into())
