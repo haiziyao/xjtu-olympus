@@ -35,6 +35,49 @@ function Remove-CharonDns([string]$Address, [string[]]$Domains, [guid]$Token) {
     if ($failed.Count) { throw ($failed -join '; ') }
 }
 
+# Called only while holding the machine-wide mutex, after journal recovery.
+# Never migrate an effective policy or a generic loopback entry.
+function Test-CharonOwnedRule($rule) {
+    if (@($rule.Namespace).Count -ne 1 -or @($rule.NameServers).Count -ne 1 -or
+        $rule.DnsSecValidationRequired -or $rule.DnsSecQueryIPsecRequired -or
+        $rule.DirectAccessEnabled -or $rule.DirectAccessQueryIPsecRequired -or
+        $rule.DnsSecQueryIPsecEncryptionRequired) { return $false }
+    $ns = ([string](@($rule.Namespace)[0])).TrimEnd('.')
+    $ip = [string](@($rule.NameServers)[0])
+    $uuid = [guid]::Empty
+    if (![guid]::TryParse($rule.Name, [ref]$uuid) -or $uuid -eq [guid]::Empty) { return $false }
+    if ($rule.Comment -ceq 'Managed by XJTU-Olympus Charon') {
+        return (!$rule.DisplayName -and $ns -in @('hub.xjtu.cn','.hub.xjtu.cn') -and
+            $ip -match '^127\.0\.254\.([1-9][0-9]{0,2})$' -and [int]$Matches[1] -le 254)
+    }
+    if (!($rule.Comment -cmatch '^Charon-DNS-([0-9a-f-]{36})$') -or
+        ![guid]::TryParseExact($Matches[1], 'D', [ref]$uuid) -or $uuid -eq [guid]::Empty -or
+        $rule.DisplayName -cne "Charon $ns" -or
+        !($ip -match '^127\.0\.0\.([1-9][0-9]{0,2})$') -or [int]$Matches[1] -notin (2..254)) { return $false }
+    return ($ns -eq '.hub.xjtu.cn' -or $ns -in @('welcome.hub.xjtu.cn','chat.hub.xjtu.cn','openlife.hub.xjtu.cn'))
+}
+
+function Repair-CharonDns([int]$AppPid, [string]$CurrentIp) {
+    $stale = @(Get-DnsClientNrptRule | Where-Object { Test-CharonOwnedRule $_ })
+    if (!$stale.Count) { return 0 }
+    $listeners = @(Get-NetUDPEndpoint -ErrorAction Stop | Where-Object LocalPort -eq 53)
+    foreach ($rule in $stale) {
+        $ip = [string](@($rule.NameServers)[0])
+        foreach ($socket in $listeners) {
+            if ($socket.LocalAddress -in @($ip,'0.0.0.0','::') -and
+                !($socket.OwningProcess -eq $AppPid -and $socket.LocalAddress -eq $CurrentIp)) { return 39 }
+        }
+    }
+    foreach ($rule in $stale) {
+        $current = Get-DnsClientNrptRule -Name $rule.Name -ErrorAction Stop
+        if (!(Test-CharonOwnedRule $current) -or $current.Comment -cne $rule.Comment -or
+            [string]$current.Namespace -cne [string]$rule.Namespace -or
+            [string]$current.NameServers -cne [string]$rule.NameServers) { return 38 }
+        Remove-DnsClientNrptRule -Name $rule.Name -Force -ErrorAction Stop
+    }
+    return 0
+}
+
 function Test-CharonDns([string]$Address, [string[]]$Domains, [guid]$Token) {
     $ErrorActionPreference = 'Stop'
     $null = Get-CharonDnsTag $Address $Domains $Token
@@ -70,6 +113,8 @@ function Test-CharonDns([string]$Address, [string[]]$Domains, [guid]$Token) {
             if ($key -eq 'hub.xjtu.cn' -or $key.EndsWith('.hub.xjtu.cn')) {
                 $i = [array]::IndexOf($Domains,$key)
                 if ($i -ge 0 -and $i -lt 3) { return (35 + $i) }
+                if ($key -eq '.hub.xjtu.cn') { return 43 }
+                if ($key -eq 'hub.xjtu.cn') { return 44 }
                 return 38
             }
             if ((!$key -or $key -in @('.xjtu.cn','.cn')) -and

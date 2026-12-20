@@ -2,7 +2,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod session;
 mod tray;
-#[cfg(any(windows, target_os = "macos"))]
 mod updates;
 use charon_app::{
     DesktopSession, desktop,
@@ -343,6 +342,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .invoke_handler(tauri::generate_handler![
             resize_view,
+            updates::update_status,
+            updates::set_update_auto,
+            updates::check_updates,
+            updates::open_releases,
             session::bootstrap,
             session::login,
             session::logout,

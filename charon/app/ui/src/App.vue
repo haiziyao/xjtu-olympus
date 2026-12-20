@@ -28,6 +28,7 @@ import {
   LogOut,
 } from "lucide-vue-next";
 import Login from "./Login.vue";
+import Updates from "./Updates.vue";
 import { clock, useHistory, type Entry } from "./history";
 
 type Account = {
@@ -56,7 +57,7 @@ type Site = {
 const tabs = ["概览", "请求日志", "设置"],
   page = ref(0),
   section = ref(0);
-const settings = ["账号与启动", "Atlas 服务", "日志管理"];
+const settings = ["账号与启动", "Atlas 服务", "日志管理", "软件更新"];
 const message = ref(""),
   loginError = ref(""),
   busy = ref(true),
@@ -851,6 +852,7 @@ onUnmounted(() => {
               </button>
             </div>
           </div>
+          <Updates v-else-if="section === 3" />
           <div v-else class="card form">
             <h2><HardDrive />日志管理</h2>
             <div class="pref">

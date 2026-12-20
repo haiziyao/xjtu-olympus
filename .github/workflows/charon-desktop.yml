@@ -98,6 +98,7 @@ jobs:
           if ($env:PROFILE -eq 'release') { $argsList += '--release' }
           $before = @(Get-DnsClientNrptRule | ForEach-Object Name)
           $roots = @(Get-ChildItem Cert:\LocalMachine\Root | ForEach-Object Thumbprint)
+          & ./charon/app/tests/windows_recovery.ps1
           cargo @argsList windows_browser_roundtrip -- --ignored --nocapture
           if ($LASTEXITCODE) { throw 'Browser integration test failed' }
           if (Get-DnsClientNrptRule | Where-Object Name -NotIn $before) { throw 'NRPT cleanup failed' }

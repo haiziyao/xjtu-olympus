@@ -1,6 +1,6 @@
 {
   "productName":"Charon",
-  "version":"0.1.1",
+  "version":"0.1.2",
   "identifier":"cn.xjtu.hub.charon.desktop",
   "build":{"frontendDist":"ui/dist","beforeBuildCommand":"npm --prefix ui run build"},
   "app":{

@@ -12,7 +12,7 @@
 
 **Olympus 是为西安交通大学校园应用提供登录、服务发现和网络访问能力的一组 Rust 中间件。**
 
-[下载 Charon 0.1.1](https://github.com/haiziyao/xjtu-olympus/releases/tag/charon-v0.1.1) · [使用 Charon](charon/README.md) · [开发校园应用](xjtu-login-core/README.md) · [部署校内节点](hermes/README.md) · [了解系统架构](docs/01-requirements-and-architecture.md)
+[下载 Charon 0.1.2](https://github.com/haiziyao/xjtu-olympus/releases/tag/charon-v0.1.2) · [使用 Charon](charon/README.md) · [开发校园应用](xjtu-login-core/README.md) · [部署校内节点](hermes/README.md) · [了解系统架构](docs/01-requirements-and-architecture.md)
 
 ## 为什么做 Olympus
 

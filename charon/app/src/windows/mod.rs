@@ -43,7 +43,10 @@ fn error(code: i32) -> String {
         32 => "无法读取 Windows 分域规则或 hosts，请检查 DNS 客户端服务及权限",
         33 => "Windows 未能写入分域规则，已撤销本次变更，请检查本机策略和权限",
         34 => "已有 DNS 安全策略要求验证或加密，已保留原策略",
-        38 => "hub.xjtu.cn 已有分域规则，已保留原规则",
+        38 => "已有其他子域的 NRPT 规则，未覆盖该站点",
+        39 => "旧版 Charon 的 DNS 地址仍在使用，请先退出旧进程再启动接入",
+        43 => "Windows 已有 .hub.xjtu.cn 后缀策略，无法确认归属，已保留",
+        44 => "Windows 已有 hub.xjtu.cn 根域规则，无法确认归属，已保留",
         53 => "hosts 已有 hub.xjtu.cn 范围内的映射，已保留原映射",
         25 => "Windows 代理例外读写失败",
         26 => "管理员授权取消或无法启动，未重试",
@@ -94,10 +97,19 @@ async fn watch(
         STANDARD.encode(der)
     );
     let admin = format!(
-        "{params}{}\n{}",
+        "{params}$appPid={};\n{}\n{}",
+        std::process::id(),
         include_str!("windows_dns.ps1"),
         include_str!("windows_admin.ps1")
     );
+    // Keep the UTF-16 encoded command below the Windows command line limit.
+    // Both embedded scripts use only whole-line comments and no here-strings.
+    let admin = admin
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
     let user = format!(
         "{params}$payload=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}'))\n{}\n{}",
         STANDARD.encode(admin),

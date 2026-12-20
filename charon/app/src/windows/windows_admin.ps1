@@ -31,7 +31,18 @@ try {
     Undo-Session
     if ($stop.WaitOne(0) -or $owner.HasExited) { exit 0 }
     $code = 32
-    $check = Test-CharonDns -Address $address -Domains $domains -Token $token
+    $check = Test-CharonDns $address $domains $token
+    if ($check -in @(35,36,37,38,43,44)) {
+        $check = Repair-CharonDns $appPid $address
+        if (!$check) {
+            # Effective policy can lag behind a successful local removal.
+            for ($i=0; $i -lt 5; $i++) {
+                if ($i) { Start-Sleep -Milliseconds 300 }
+                $check = Test-CharonDns $address $domains $token
+                if (!$check) { break }
+            }
+        }
+    }
     if ($check -ne 0) { $code = $check; throw 'DNS preflight failed' }
     $code = 23
     $leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($der))
