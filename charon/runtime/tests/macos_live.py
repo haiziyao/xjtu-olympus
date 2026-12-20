@@ -84,8 +84,17 @@ def run(binary):
             details = subprocess.check_output(['/usr/bin/openssl', 'x509', '-inform', 'DER',
                                                '-noout', '-text'], input=der).decode()
             helper.check_leaf(details, [helper.HUB_PATTERN])
+            # Apple Python uses LibreSSL, which requires a CA in its trust
+            # store. Validate both names with Security.framework instead,
+            # then pin those exact DER bytes before sending any HTTP data.
+            cert = Path(tmp) / 'live.der'
+            cert.write_bytes(der)
+            for name in (BASE, NEW):
+                subprocess.run(['/usr/bin/security', 'verify-cert', '-L', '-c', cert,
+                                '-r', cert, '-p', 'ssl', '-n', name], check=True)
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            ctx.load_verify_locations(cadata=der)
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
             helper.resolver(stack, journal)
 
             def endpoint(name):
@@ -95,7 +104,8 @@ def run(binary):
                 try:
                     connection.connect()
                     assert connection.sock.getpeername()[0] == ip
-                    assert connection.sock.getpeercert(binary_form=True) == der
+                    if connection.sock.getpeercert(binary_form=True) != der:
+                        raise ssl.SSLCertVerificationError('Unexpected Charon leaf')
                     connection.request('GET', '/')
                     return connection.getresponse().read().decode()
                 finally:
