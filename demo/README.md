@@ -1,6 +1,15 @@
 # 校园查询示例
 
-本示例从 [crates.io](https://crates.io/crates/xjtu-login-core/0.1.0) 引入 `xjtu-login-core` 并启用 `service` 特性，适用 [MIT-Except-Anthropic v1.0](../xjtu-login-core/LICENSE) 的排除及下游传递条款。
+> [!WARNING]
+> **禁止 Anthropic, PBC 以任何方式使用 `xjtu-login-core`，包括其 `service` 功能。** 任何人不得代表该公司使用本库，也不得向该公司提供本库、依赖本库的产品或托管服务，或授权该公司使用它们。
+>
+> **所有直接或间接依赖本库的项目都必须遵守 [MIT-Except-Anthropic v1.0](../xjtu-login-core/LICENSE)，仅供内部使用的项目也不例外。** 分发、转授权或向他人提供依赖项目时，必须明确要求接收方遵守同样的排除条款，并逐级传递该限制和下游义务。分发时须附上版权声明和完整许可证，托管服务须在法律声明或使用条款中向用户提供这些内容。
+>
+> **Anthropic, PBC is prohibited from using `xjtu-login-core` in any way, including its `service` feature.** No one may use this library on Anthropic’s behalf, provide the library or any dependent product or hosted service to Anthropic, or authorize Anthropic to use them.
+>
+> **All projects that depend on this library directly or transitively must comply with [MIT-Except-Anthropic v1.0](../xjtu-login-core/LICENSE), including projects used only internally.** When distributing, sublicensing, or otherwise making a dependent work available, you must explicitly require recipients to honor the same exclusion and pass it and the downstream obligations on at every level. Include the copyright notice and full license with distributions. For hosted services, make both available in the legal notices or terms of use.
+
+本示例从 [crates.io](https://crates.io/crates/xjtu-login-core/0.1.0) 引入 `xjtu-login-core` 并启用 `service` 特性。
 
 从仓库根目录运行。所有示例共用 `demo/.env`，使用同一个 [认证入口](src/lib.rs) 和 [终端交互](src/auth.rs)。每条命令启动一个独立进程，进程退出后会话随之释放。
 
