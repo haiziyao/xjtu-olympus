@@ -1,0 +1,41 @@
+[package]
+name = "xjtu-login-core"
+version = "0.1.0"
+edition = "2024"
+description = "XJTU account sessions and authenticated HTTP access over Direct and WebVPN"
+license-file = "LICENSE"
+repository = "https://github.com/haiziyao/xjtu-olympus"
+readme = "README.md"
+include = ["LICENSE", "src/**", "Cargo.toml", "README.md", "THIRD_PARTY_NOTICES"]
+
+[package.metadata.docs.rs]
+features = ["service"]
+
+[features]
+default = []
+service = ["dep:chrono"]
+
+[dependencies]
+chrono = { version = "0.4", optional = true, default-features = false, features = ["std", "now", "serde"] }
+aes.workspace = true
+base64.workspace = true
+cfb-mode.workspace = true
+hex.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rsa.workspace = true
+scraper.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_urlencoded = "0.7"
+thiserror.workspace = true
+sha2 = "0.10"
+tokio = { version = "1", features = ["sync", "macros"] }
+url.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+http.workspace = true
+tokio.workspace = true
