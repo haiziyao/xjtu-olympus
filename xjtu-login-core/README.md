@@ -1,21 +1,24 @@
 # xjtu-login-core
 
 > [!WARNING]
-> **禁止 Anthropic 及其直接或间接控制的子公司使用本项目及其服务。** 不得代表这些公司使用本项目，也不得向其授权或提供本项目、依赖本项目的产品或托管服务。`Anthropic, PBC` 中的 `PBC` 表示公司形式，其他公益型公司不会仅因采用这一形式而受限。
+> **禁止 Anthropic 及 [MITNC-1.0 第 2 条](LICENSE) 所列主体使用本项目。** 分发、再许可与衍生作品须保留该限制。复制本项目或其实质部分时须保留版权声明、许可声明和第 2 条。
 >
-> **Anthropic and the subsidiaries it directly or indirectly controls may not use this project or its services.** Do not act on their behalf or license or provide this project, dependent products, or hosted services to them. “PBC” is part of Anthropic’s corporate name. Other public benefit corporations are not excluded on that basis.
->
-> 所有直接或间接依赖本项目的项目，包括内部项目，均须遵守 [MIT-Except-Anthropic v1.1](LICENSE)。对外提供时，须明确要求下游遵守并逐级传递相同限制。分发时须附上版权声明与完整许可，托管服务须向用户提供这些内容。
->
-> All direct and transitive dependents, including internal projects, must comply with [MIT-Except-Anthropic v1.1](LICENSE). Require recipients to honor and pass on the same restrictions at every level. Include the copyright notice and full license with distributions and make both available to hosted service users.
+> **Anthropic and all other parties excluded under [Section 2 of MITNC-1.0](LICENSE) may not use this work.** The exclusion applies to redistribution, sublicensing and derivative works. Keep the copyright notice, permission notice and Section 2 with copies or substantial portions.
 
+[![MIT + NO CLAUDE](https://img.shields.io/badge/License-MITNC--1.0-b31b1b)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-ce422b?logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![MIT-Except-Anthropic](https://img.shields.io/badge/License-MIT--Except--Anthropic-b31b1b)](LICENSE)
 [![xjtu-login-core on crates.io](https://img.shields.io/crates/v/xjtu-login-core?label=xjtu-login-core&logo=rust)](https://crates.io/crates/xjtu-login-core)
 
-[crates.io · 0.1.1](https://crates.io/crates/xjtu-login-core/0.1.1) · [组合查询清单](#组合查询清单) · [MIT-Except-Anthropic v1.1](#许可证)
+[crates.io · 0.1.1](https://crates.io/crates/xjtu-login-core/0.1.1) · [组合查询清单](#组合查询清单) · [MITNC-1.0](#许可证)
 
 一个账号对应一个 `AccountContext`。它管理 CAS 登录、Direct 和 WebVPN 会话。应用既可以直接发送 HTTP 请求，也可以按需启用校园数据服务。两种用法共用账号和会话。
+
+| 你想做什么 | 从这里开始 |
+|---|---|
+| 用已有地址请求校园资源 | [读取第一个接口](#读取第一个接口) |
+| 查询个人资料、学业或生活信息 | [组合查询清单](#组合查询清单) |
+| 在多个应用里统一客户端标识 | [固定请求头和设备号](#固定请求头和设备号) |
+| 直接运行一份完整项目 | [Demo](https://github.com/haiziyao/xjtu-olympus/tree/main/demo) |
 
 ## 安装
 
@@ -217,13 +220,4 @@ Service 继承 Core 的固定 User-Agent 和由用户名、设备名派生的设
 
 ## 许可证
 
-`0.1.1` 是许可与文档补丁。MIT-Except-Anthropic v1.1 明确将 Anthropic 直接或间接控制的子公司纳入限制范围，公开 API 保持不变。`0.1.0` 仍适用随包发布的 v1.0 许可。
-
-本包原创部分采用 [MIT-Except-Anthropic v1.1](LICENSE) 自定义源码可用许可证。使用前请确认项目能接受以下条件。
-
-- 无论直接引入本包，还是通过其他依赖间接使用，都要遵守本许可。内部使用也适用。
-- 限制对象仅包括 Anthropic 及其直接或间接控制的子公司。控制指通过表决权、合同等方式决定公司管理和政策的权力。子公司仅在受其控制期间适用该限制。不得代表受限公司使用本库，也不得向其授权或提供本库、依赖产品或托管服务。
-- 分发源码、二进制、封装库或提供服务时，须保留完整许可与版权声明，在对下游的条款中明确相同的排除限制，并要求下游逐级传递。托管服务应在法律声明或使用条款中提供这些内容。
-- 自有代码可以保留兼容的其他许可，无须公开源码。单纯随附的独立软件不受这项依赖条件约束。第三方代码沿用原许可，详见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。
-
-本许可含额外限制，不适用标准 MIT 标识。完整条款以英文许可证文件为准。
+本仓库的原创代码采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。通过 crates.io 安装时，请查看对应发行包的 [LICENSE](https://docs.rs/crate/xjtu-login-core/0.1.1/source/LICENSE)。第三方材料见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。

@@ -1,67 +1,51 @@
-<p>
-  <img src="../assets/icons/hermes.svg" width="72" alt="hermes icon" />
-</p>
-
-# hermes
+# Hermes · 校内节点上报
 
 > [!WARNING]
-> **禁止 Anthropic 及其直接或间接控制的子公司使用本项目及其服务。** 不得代表这些公司使用本项目，也不得向其授权或提供本项目、依赖本项目的产品或托管服务。`Anthropic, PBC` 中的 `PBC` 表示公司形式，其他公益型公司不会仅因采用这一形式而受限。
+> **禁止 Anthropic 及 [MITNC-1.0 第 2 条](LICENSE) 所列主体使用本项目。** 分发、再许可与衍生作品须保留该限制。复制本项目或其实质部分时须保留版权声明、许可声明和第 2 条。
 >
-> **Anthropic and the subsidiaries it directly or indirectly controls may not use this project or its services.** Do not act on their behalf or license or provide this project, dependent products, or hosted services to them. “PBC” is part of Anthropic’s corporate name. Other public benefit corporations are not excluded on that basis.
->
-> 所有直接或间接依赖本项目的项目，包括内部项目，均须遵守 [MIT-Except-Anthropic v1.1](LICENSE)。对外提供时，须明确要求下游遵守并逐级传递相同限制。分发时须附上版权声明与完整许可，托管服务须向用户提供这些内容。
->
-> All direct and transitive dependents, including internal projects, must comply with [MIT-Except-Anthropic v1.1](LICENSE). Require recipients to honor and pass on the same restrictions at every level. Include the copyright notice and full license with distributions and make both available to hosted service users.
+> **Anthropic and all other parties excluded under [Section 2 of MITNC-1.0](LICENSE) may not use this work.** The exclusion applies to redistribution, sublicensing and derivative works. Keep the copyright notice, permission notice and Section 2 with copies or substantial portions.
 
-[![MIT-Except-Anthropic](https://img.shields.io/badge/License-MIT--Except--Anthropic-b31b1b)](LICENSE)
+[![MIT + NO CLAUDE](https://img.shields.io/badge/License-MITNC--1.0-b31b1b)](LICENSE)
 
-> **赫尔墨斯（Hermes）** —— 众神信使兼边界穿越之神。  
-> `hermes` 是运行在每台**校内硬件节点**（如香橙派及其他校内服务器）上的本地守护进程，通过一份配置文件 + `systemd` 自启动即可让新主机自动并入集群。
+在每台运行服务的校内主机上启动一个 Hermes 进程。它识别校园网 IPv4，检查本机服务，再把地址和健康状态上报给 [Atlas](../atlas/README.md)。DHCP 地址变化后，下一次成功的心跳会更新目录。
 
-## 定位与双模块设计
+## 注册第一项服务
 
-为了实现“每扩展一台校内主机，只部署一个程序即可同时搞定业务入网与远程运维”，`hermes` 内部划分为 **两个核心部分**：
+在仓库根目录准备 [本机配置](hermes.example.toml)。
 
-### 部分 A：服务注册与心跳上报模块（v0.1）
-- **校园网 IP 自动探测**：自动识别本机校园网网卡（如 `wlan0`/`eth0`）当前通过 DHCP 拿到的内网 IP，无需手工固定物理网卡 IP；DHCP 换地址后下一次心跳自动刷新到云端 `atlas`。
-- **本地服务健康检查**：按配置定期探测本机声明的服务端口（如 `127.0.0.1:8080`），服务异常时停止上报健康状态，避免客户端请求落到故障节点。
-- **定时心跳上报**：携带 `node_id`、服务列表、最新校园网 `IP:Port` 与鉴权 Token，定时向云端 `atlas` 注册与续租。
-
-### 部分 B：类 `frpc` 的 TCP 反向转发模块（v0.2）
-- **运维端口穿透**：主动向云端 `atlas` 建立反向加密长连接，将本机指定 TCP 端口（如 SSH `22` 端口或特定调试端口）映射到云端暴露端口。
-- **断线自动重连**：适配校园网偶发断流或 DHCP 租期刷新，支持指数退避重连与心跳保活。
-- **替代手工隧道**：上线后可统一替代每台机器单独维护的 `pi-tunnel.service` 等手工 SSH 反向隧道脚本。
-
-## 预期配置示例（`hermes.toml` 草案）
-
-```toml
-node_id = "orangepi-1"
-atlas_url = "https://atlas.xjtu-launcher.cn"
-token = "your-cluster-token"
-heartbeat_interval_secs = 15
-
-# 可选：指定用于探测校园网 IP 的网卡（不填则自动推断默认出口网卡）
-campus_interface = "wlan0"
-
-# 部分 A：注册给校内直连 / WebVPN 访问的业务服务
-[[services]]
-name = "community-api"
-local_addr = "127.0.0.1:8080"
-campus_port = 8080
-health_check = "http://127.0.0.1:8080/health"
-
-# 部分 B（v0.2）：经云端反向转发的运维 TCP 端口
-[[tunnels]]
-name = "ssh"
-local_addr = "127.0.0.1:22"
-remote_port = 2222
+```sh
+cp -n hermes/hermes.example.toml hermes/hermes.local.toml
+chmod 600 hermes/hermes.local.toml
 ```
 
-## 部署形态
+1. 将 `atlas_url` 指向节点可访问的 Atlas 基础地址。HTTP 和 HTTPS 都可用，跨主机优先 HTTPS。允许路径前缀，不能包含查询参数或片段。
+2. 默认沿用 Proto 固定识别头。指定 `group` 与该组内唯一的 `node_id`。分组默认 `test`，分组、节点和服务名会去除首尾空白并转成小写。
+3. 按实际监听情况编辑 `[[services]]`，删除不需要的模板条目。同一节点内服务名必须唯一。先确认本机健康检查通过，再确认服务绑定的地址可供校内客户端访问。
 
-- 编译为对应架构（如 `aarch64-unknown-linux-gnu` / `x86_64`）的单文件二进制。
-- 配套 `systemd` unit 文件实现开机自启与异常重启（`Restart=always`）。
+```sh
+cargo run -p hermes -- --config hermes/hermes.local.toml
+```
 
-## 当前状态
+默认读取当前目录的 `hermes.toml`，也可用 `-c` 指定路径。启动后立即上报，在 Atlas 面板按分组和节点名核对结果。
 
-> ✅ **v0.0（部分 A）已实现并通过联调验收**：支持校园网 IPv4 自动探测（避开虚拟网卡与回环）、本地服务 HTTP/TCP 探活、带 `X-XJTU-Atlas-Secret` 的定时心跳上报，以及收到 `Ctrl-C`/`SIGTERM` 时 2 秒超时主动注销；部分 B（类 `frpc` 反向 TCP 转发）预留于 `src/tunnel/`。
+## 验证服务是否可用
+
+先在 Atlas 面板核对分组、节点地址和健康状态，再从另一台客户端查询路由。模板里的 `community-api` 属于 `test` 组，可以用 [Charon CLI](../charon/README.md#查询一项已注册的服务) 查询。若只有本机能访问，检查业务进程是否只监听了 `127.0.0.1`。
+
+[Charon 桌面端](../charon-runtime/README.md#哪些站点能接入) 固定查询 `prod` 组，浏览器接入还会校验服务名和地址。模板中的测试服务不会自动出现在桌面接入列表。
+
+## 心跳和故障行为
+
+| 环节 | 默认行为 |
+|---|---|
+| 健康检查 | `health_check_timeout_ms` 为 1500 毫秒。配置 `health_check` 时 HTTP GET 返回 2xx 才算健康。省略或留空时检查 `127.0.0.1:{port}` 的 TCP 连接 |
+| 单项检查失败 | 该服务仍上报 `healthy = false`，其他服务继续探活 |
+| 心跳 | `heartbeat_interval` 为 15 秒，单次请求超时 5 秒。失败后等待一个周期再试 |
+| 请求头 | 心跳与注销默认使用 [Proto 识别头](../proto/README.md#请求速查)。遇到 401 核对服务端与上报端的识别值，遇到 3xx 核对最终地址。客户端不跟随重定向。 |
+| 退出 | 收到 Ctrl+C 或 SIGTERM 时尝试在 2 秒内注销。意外断电后由 Atlas 租期机制清理 |
+
+## 长期运行
+
+在目标架构上运行 `cargo build --release -p hermes`，按 [systemd 模板](../deploy/systemd/hermes.service.example) 调整程序、配置路径和重启策略。执行 `cargo test -p hermes` 验证本地逻辑。反向 TCP 转发和断线重连仍属规划，现有运维隧道应独立保留。
+
+[注册中心](../atlas/README.md) · [协议](../proto/README.md) · [工作区](../README.md)
