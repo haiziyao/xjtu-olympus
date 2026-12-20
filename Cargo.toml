@@ -4,6 +4,8 @@ members = [
     "proto",
     "atlas",
     "hermes",
+    "xjtu-login-core",
+    "demo",
     "charon",
 ]
 
@@ -20,6 +22,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 thiserror = "2"
+zeroize = "1"
+
+# 登录与示例
+scraper = { version = "0.24", default-features = false }
+http = "1"
 
 # atlas (v0.1)
 axum = "0.8"
