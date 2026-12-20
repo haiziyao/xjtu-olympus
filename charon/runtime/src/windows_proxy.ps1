@@ -39,7 +39,7 @@ function Write-CharonOverride($Key, $Before, $After) {
 
 function Assert-CharonProxyDomains([string[]]$Domains) {
     foreach ($name in $Domains) {
-        if ($name -cnotin @('welcome.hub.xjtu.cn','chat.hub.xjtu.cn','openlife.hub.xjtu.cn')) {
+        if ($name -cnotmatch '\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.hub\.xjtu\.cn\z') {
             throw 'Unexpected proxy bypass domain'
         }
     }
@@ -52,13 +52,14 @@ function Install-CharonProxy([string[]]$Domains, [string]$StatePath) {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Internet Settings', $true)
     if ($null -eq $key) { return }
     try {
-        if ($key.GetValue('ProxyEnable', 0) -ne 1) { return }
+        # Persist the scoped exception while connected, even if the user
+        # enables the manual proxy later. Never change the enabled flag.
         $before = Read-CharonOverride $key
         $existing = @(([string]$before -split ';') | ForEach-Object { $_.Trim().TrimEnd('.') })
-        $added = @($Domains | Sort-Object -Unique | Where-Object { $_ -notin $existing })
-        if (!$added.Count) { return }
+        if ('*.hub.xjtu.cn' -in $existing) { return }
+        $added = @('*.hub.xjtu.cn')
         # Write ahead, recording only owned names and whether the value was absent.
-        $state = @{version=1; absent=($null -eq $before); added=$added} | ConvertTo-Json -Compress
+        $state = @{version=2; absent=($null -eq $before); added=$added} | ConvertTo-Json -Compress
         $tmp = $StatePath + '.' + [guid]::NewGuid().ToString('N')
         try {
             [IO.File]::WriteAllText($tmp, $state)
@@ -75,11 +76,16 @@ function Remove-CharonProxy([string[]]$Domains, [string]$StatePath) {
     $ErrorActionPreference = 'Stop'
     if (![IO.File]::Exists($StatePath)) { return }
     $state = [IO.File]::ReadAllText($StatePath) | ConvertFrom-Json
-    if ($state.version -ne 1 -or $state.absent -isnot [bool] -or
+    if ($state.version -notin 1,2 -or $state.absent -isnot [bool] -or
         $state.added -isnot [array] -or $state.added.Count -notin 1,2,3) {
         throw 'Invalid proxy recovery record'
     }
-    Assert-CharonProxyDomains $state.added
+    if ($state.version -eq 1) {
+        # Older sessions recorded individual hostnames rather than a wildcard.
+        Assert-CharonProxyDomains $state.added
+    } elseif ($state.added.Count -ne 1 -or $state.added[0] -cne '*.hub.xjtu.cn') {
+        throw 'Unexpected wildcard recovery record'
+    }
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Internet Settings', $true)
     if ($null -eq $key) { throw 'Cannot open proxy settings for recovery' }
     try {

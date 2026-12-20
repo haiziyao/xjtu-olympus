@@ -16,6 +16,7 @@ def simulate_ifconfig(command, **kwargs):
 
 
 def simulated_certificate(cert, hosts, journal, stack):
+    assert hosts == ['*.hub.xjtu.cn']
     assert cert.read_bytes() == bytes.fromhex('1234')
     stack.callback(seen.append, 'untrust')
 
@@ -51,10 +52,27 @@ with tempfile.TemporaryDirectory() as directory:
     sp.run = lambda command, **kw: simulate_ifconfig(command, **kw) if command[0] == IFCONFIG else real_run(command, **kw)
     socket.socket = TestSocket
     install_certificate = simulated_certificate
-    policy = lambda hosts: (False, False)
+    domains = ['localhost', 'old.hub.xjtu.cn']
+    def simulated_networksetup(self, command, *args):
+        if command == '-getproxybypassdomains':
+            return '\n'.join(domains)
+        assert command == '-setproxybypassdomains'
+        domains[:] = args
+        seen.append(tuple(domains))
+
+    def simulated_policy(hosts):
+        assert hosts == ['*.hub.xjtu.cn']
+        return True, hosts[0] in domains
+
+    Bypass._run = simulated_networksetup
+    policy = simulated_policy
     socket.gethostbyname_ex = lambda host: (host, [], [PREFERRED])
     with socket.socket(socket.AF_UNIX) as control:
         control.connect(sys.argv[1])
         desktop_session(control, journal, sys.argv[2], sys.argv[3])
-    assert seen == ['untrust','release']
+    assert seen == [
+        ('localhost', 'old.hub.xjtu.cn', '*.hub.xjtu.cn'),
+        ('localhost', 'old.hub.xjtu.cn'),
+        'untrust', 'release'
+    ]
     assert not journal.data and not RESOLVER.exists()

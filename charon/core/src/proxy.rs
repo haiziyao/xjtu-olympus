@@ -23,7 +23,7 @@ type ForwardFuture = Pin<Box<dyn Future<Output = ForwardResult> + Send>>;
 
 /// 按已登记的完整服务域名转发 HTTP 请求。
 pub struct WebProxy {
-    zones: WebZones,
+    zones: Box<dyn Fn() -> Arc<WebZones> + Send + Sync>,
     handler: Box<dyn Fn(String, Request) -> ForwardFuture + Send + Sync>,
 }
 
@@ -80,8 +80,22 @@ impl WebProxy {
         F: Fn(String, Request) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response, StatusCode>> + Send + 'static,
     {
+        let zones = Arc::new(zones);
+        Self::with_live_forwarder(move || zones.clone(), handler)
+    }
+
+    /// 每次请求重新获取已注册域名，包括来自同一条持久连接的请求。
+    /// 处理器仍须验证上游地址，并拒绝已失效的路由。
+    pub fn with_live_forwarder<F, Fut>(
+        zones: impl Fn() -> Arc<WebZones> + Send + Sync + 'static,
+        handler: F,
+    ) -> Self
+    where
+        F: Fn(String, Request) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response, StatusCode>> + Send + 'static,
+    {
         Self {
-            zones,
+            zones: Box::new(zones),
             handler: Box::new(move |host, req| Box::pin(handler(host, req))),
         }
     }
@@ -173,7 +187,7 @@ async fn forward(
         return Err(Code::BAD_REQUEST);
     }
     let name = host_name(&host).ok_or(Code::BAD_REQUEST)?;
-    if !matches!(proxy.zones.lookup(&name), Lookup::Web { .. }) {
+    if !matches!((proxy.zones)().lookup(&name), Lookup::Web { .. }) {
         return Err(Code::MISDIRECTED_REQUEST);
     }
     let scheme = match req.extensions().get::<TlsName>() {

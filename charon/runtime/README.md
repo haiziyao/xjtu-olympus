@@ -15,22 +15,18 @@
 |---|---|---|
 | Atlas 上报了哪些服务 | [服务目录](src/catalog.rs) | 读取目录与实例数，不访问各站点 |
 | 从当前电脑能否取得页面 | 本文的 `--check` | 临时回环端口、TLS、转发与首页响应 |
-| 首页和数据接口能否同时访问 | [桌面应用](../app/README.md) → 概览 → 重新检测 | 每站点请求首页和一个只读 API |
+| 站点能否访问 | [桌面应用](../app/README.md) → 概览 → 重新检测 | 每个站点请求根路径 |
 | 浏览器是否已使用 Charon | 桌面应用 → 启动接入 | 完成系统授权和自检后，用浏览器访问目标域名并查看请求日志 |
 
 只有「启动接入」需要授权更改系统设置。命令行检查和桌面端「重新检测」都通过临时回环端口访问站点。
 
 ## 哪些站点能接入
 
-[桌面检测](src/desktop.rs) 逐一检查以下站点。若一个站点缺席或请求失败，提示会列出相应服务名，其他站点可单独查看结果。
+桌面端读取 Atlas 的 `prod` 组。每个合法服务名对应 `<服务名>.hub.xjtu.cn`。只接入健康的 HTTP(S) 实例，地址须在 `10.0.0.0/8` 内且端口非零。TCP 服务不进入网页路由。
 
-| Atlas 服务名 | 浏览器域名 | 检测路径 |
-|---|---|---|
-| `welcome` | `welcome.hub.xjtu.cn` | `/` 和 `/api/info` |
-| `chat` | `chat.hub.xjtu.cn` | `/` 和 `/api/messages` |
-| `openlife` | `openlife.hub.xjtu.cn` | `/` 和 `/api/posts` |
+[目录](src/directory.rs) 按租期刷新，间隔最长 30 秒。每次刷新同时更新 DNS 和转发目标。移除的域名即使存在浏览器解析缓存，也无法继续使用旧路由。接入使用临时通配站点证书和后缀解析规则，刷新不会再次请求系统权限。
 
-桌面端读取 `prod` 组。[目录](src/directory.rs) 只为受支持的服务选择健康的 HTTP(S) 实例，地址须在 `10.0.0.0/8` 内，端口不能为零。其他服务可以出现在概览里，但不会自动获得浏览器接入权限。
+[桌面检测](src/desktop.rs) 对每个服务请求根路径，最多并发四个请求。401、403、404、405 也表示服务器可达，具体接口状态请查看请求日志。
 
 ## 从源码检查首页
 
@@ -66,7 +62,7 @@ cargo run -p charon-runtime -- --check
 | 平台 | 浏览器接入 | 日志目录 |
 |---|---|---|
 | macOS | 回环 UDP `127.0.0.1:15353`、独立回环 IP 的 TCP 443、分域解析与临时 SSL 信任 | `~/Library/Logs/Charon` |
-| Windows | 独立回环 IP 的 UDP 53 和 TCP 443、精确域名 NRPT 规则与临时证书信任 | `%LOCALAPPDATA%\Charon\Logs` |
+| Windows | 独立回环 IP 的 UDP 53 和 TCP 443、域名后缀 NRPT 规则与临时证书信任 | `%LOCALAPPDATA%\Charon\Logs` |
 | Linux | 使用应用内检测 | `$XDG_STATE_HOME/charon/logs`，默认 `~/.local/state/charon/logs` |
 
 桌面端分开记录浏览器请求与站点检测。排查访问失败时，先按域名和时间定位请求，再核对通道、目标地址、状态与错误分类。记录中的目标是选中的实例，连接失败时也可能出现。
@@ -76,7 +72,7 @@ cargo run -p charon-runtime -- --check
 ## macOS 独立脚本与恢复
 
 
-- 在 macOS 上运行 `charon/core/examples/atlas-macos.command`。先退出旧模拟服务。脚本依赖已有的分域配置和 Wi-Fi，要求一次 sudo。先自检，再在终端输入 yes，才会添加临时 SSL 信任和这次列出的精确域名代理例外。
+- 在 macOS 上运行 `charon/core/examples/atlas-macos.command`。先退出旧模拟服务。脚本依赖已有的分域配置和 Wi-Fi，要求一次 sudo。先自检，再在终端输入 yes，才会添加临时 SSL 信任和通配代理例外。
 - 访问 https://welcome.hub.xjtu.cn/ 、https://chat.hub.xjtu.cn/ 和 https://openlife.hub.xjtu.cn/ 。不需要独立浏览器或手填端口。
 - 按 Ctrl+C 退出。若异常中断，下一次启动先尝试恢复，或运行 `charon/core/examples/atlas-macos.command --recover` 只做恢复。恢复记录在 /private/var/db/charon-openlife，包含本次添加的地址、开机标识、公开证书和例外，不保存 TLS 私钥、学校密码或 Atlas 密钥。旧版无记录的资源不会自动接管。
 

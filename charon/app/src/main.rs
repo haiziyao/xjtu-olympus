@@ -175,13 +175,8 @@ impl Drop for ProbeGuard<'_> {
 }
 
 fn site_status(site: desktop::Site, entries: &[Entry]) -> Site {
-    let mut checks = entries.iter().filter(|e| e.domain == site.domain);
-    let first = checks.next();
-    let success =
-        |e: &Entry| e.error.is_none() && e.status.is_some_and(|s| (200..300).contains(&s));
-    let healthy = site.supported.then(|| {
-        site.instances > 0 && first.is_some_and(success) && checks.next().is_some_and(success)
-    });
+    let first = entries.iter().find(|e| e.domain == site.domain);
+    let healthy = first.map(|entry| entry.status.is_some_and(desktop::reachable));
     let channel = match first.map(|r| r.channel) {
         Some(Channel::Direct) => "直连",
         Some(Channel::WebVPN) => "WebVPN",
@@ -195,6 +190,18 @@ fn site_status(site: desktop::Site, entries: &[Entry]) -> Site {
         channel,
         ms: first.map(|r| r.elapsed_ms),
     }
+}
+#[tauri::command]
+async fn catalog_sites(state: State<'_, AppState>) -> Result<Vec<Site>, String> {
+    if state.account.lock().await.is_none() {
+        return Err("请先登录".into());
+    }
+    Ok(desktop::fetch_catalog()
+        .await?
+        .sites
+        .into_iter()
+        .map(|site| site_status(site, &[]))
+        .collect())
 }
 #[tauri::command]
 async fn probe(state: State<'_, AppState>) -> Result<Report, String> {
@@ -215,8 +222,8 @@ async fn probe(state: State<'_, AppState>) -> Result<Report, String> {
     tokio::select! {
         _=stop=>Err("检测已取消".into()),
         result=async{
-            let catalog=desktop::fetch_catalog().await?;
-            let warning=session.probe(state.checks.clone()).await.err().unwrap_or_default();
+            let (catalog,result)=session.probe_catalog(state.checks.clone()).await?;
+            let warning=result.err().unwrap_or_default();
             let mut entries=state.checks.query(Default::default());
             entries.retain(|e|e.id>previous);
             let sites=catalog.sites.into_iter().map(|site|site_status(site,&entries)).collect();
@@ -334,6 +341,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             start_browser,
             stop_browser,
             probe,
+            catalog_sites,
             logs,
             clear_view,
             delete_logs

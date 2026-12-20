@@ -30,7 +30,7 @@ flowchart TD
 
 ## 目录与请求
 
-[目录](../charon/runtime/src/directory.rs) 限定 `hub.xjtu.cn` 下的 Welcome、Chat 和 OpenLife，筛选健康 HTTP(S) 实例和 `10.0.0.0/8` 范围内的地址。目录更新只在本次批准的站点范围内生效。刷新失败时，旧快照最多沿用至租期结束。
+[目录](../charon/runtime/src/directory.rs) 从 Atlas 服务名生成 `<服务名>.hub.xjtu.cn`，筛选健康 HTTP(S) 实例和 `10.0.0.0/8` 范围内的地址。每次更新重建 DNS 和转发快照。新增服务复用同一次授权和通配证书。刷新失败时，旧快照最多沿用至租期结束。
 
 [转发层](../charon/runtime/src/transport.rs) 根据当前快照选择实例。Atlas 建议直连时使用 Direct，其余情况使用 WebVPN。浏览器的 Cookie 和 Authorization 不直接传入校园认证通道。客户端不会因一次写入失败而自动换路重放。
 

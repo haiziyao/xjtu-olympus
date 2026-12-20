@@ -1,7 +1,11 @@
 //! macOS: the unprivileged UI owns the DNS and HTTPS servers and the WebVPN
 //! session. A one-shot privileged helper passes a listener, never the TLS key.
 use crate::{
-    DesktopSession, desktop::configured_client, directory::Directory, logs::Logs, tls, traced_proxy,
+    DesktopSession, browser_tls,
+    desktop::configured_client,
+    directory::Directory,
+    logs::{Filter, Logs},
+    traced_proxy,
 };
 use charon_core::{DnsResponder, DnsServer, serve_https};
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
@@ -23,7 +27,7 @@ use tokio::{
 const SCRIPT: &str = r#"on run argv
 set cmd to "/usr/bin/python3 -ISB -X utf8 -c " & quoted form of (item 1 of argv) & " " & quoted form of (item 2 of argv) & " " & quoted form of (item 3 of argv) & " " & quoted form of (item 4 of argv)
 with timeout of 45000 seconds
-do shell script cmd with administrator privileges with prompt ("Charon 将启用独立回环 443 端口、hub.xjtu.cn 分域 DNS、以下站点的临时系统 SSL 信任（所有用户）和 Wi-Fi 代理例外。停止接入时撤销。" & return & (item 3 of argv))
+do shell script cmd with administrator privileges with prompt ("Charon 将启用独立回环 443 端口、hub.xjtu.cn 分域 DNS、*.hub.xjtu.cn 的临时系统 SSL 信任（所有用户）和 Wi-Fi 代理例外。停止接入时撤销。")
 end timeout
 end run"#;
 
@@ -49,7 +53,7 @@ fn helper_error(tag: u8) -> &'static str {
     match tag {
         b'J' => "无法锁定接入状态目录或读取恢复记录",
         b'V' => "上次接入的系统配置恢复失败",
-        b'H' => "服务列表未通过域名白名单检查",
+        b'H' => "自检域名不属于 hub.xjtu.cn",
         b'P' => "系统代理策略冲突，请检查 PAC 或自动代理发现",
         b'B' => "独立回环地址或 443 绑定失败",
         b'F' => "系统辅助进程传递监听器失败",
@@ -118,24 +122,33 @@ async fn accept(listener: UnixListener) -> io::Result<(UnixStream, TcpListener)>
     Ok((control, register(entry)?))
 }
 
-async fn verify(host: &str) -> Result<(), String> {
-    // Verify the system trust store and the user's active proxy, without
-    // overrides or custom DNS. Do not return response contents to the UI.
-    let output = Command::new("/usr/bin/nscurl")
-        .args([
-            "-i",
-            "--ignore-location",
-            "-o",
-            "-",
-            &format!("https://{host}/"),
-        ])
+async fn verify(host: &str, addr: std::net::SocketAddr, logs: &Logs) -> Result<(), String> {
+    // The first live service may be an API with no route at "/". Require a
+    // real system-trusted HTTPS request to this listener, not a particular
+    // upstream status. Discard its body and never follow a redirect.
+    let recent = || {
+        logs.query(Filter {
+            domain: Some(host),
+            ..Default::default()
+        })
+    };
+    let previous = recent().iter().map(|entry| entry.id).max();
+    let status = Command::new("/usr/bin/nscurl")
+        .args(["--ignore-location", "-o", "-", &format!("https://{host}/")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .kill_on_drop(true)
-        .output()
+        .status()
         .await
         .map_err(|_| "无法执行系统 HTTPS 自检")?;
-    if !output.status.success()
-        || !output.stdout.starts_with(b"HTTP/")
-        || output.stdout.split(|x| x.is_ascii_whitespace()).nth(1) != Some(&b"200"[..])
+    if !status.success()
+        || !recent().iter().any(|entry| {
+            previous.is_none_or(|id| entry.id > id)
+                && entry.listener == addr
+                && entry.method == "GET"
+                && entry.path == "/"
+                && entry.status.is_some()
+        })
     {
         return Err("系统 HTTPS 自检失败，请检查系统代理或证书".into());
     }
@@ -160,7 +173,7 @@ impl DesktopSession {
         .ok_or("缺少服务目录")?;
         let (dir, hosts) = Directory::start(client, snapshot, Ipv4Addr::LOCALHOST)
             .map_err(|_| "没有可用的网页服务")?;
-        let (cfg, der) = tls(&hosts, None).map_err(|_| "无法生成临时证书")?;
+        let (cfg, der) = browser_tls().map_err(|_| "无法生成临时证书")?;
         let socket = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 15353))
             .await
             .map_err(|_| "DNS 端口 15353 已占用，未修改系统")?;
@@ -186,7 +199,7 @@ impl DesktopSession {
             .arg(SCRIPT)
             .arg(helper())
             .arg(&path)
-            .arg(hosts.join(","))
+            .arg(&hosts[0])
             .arg(cert)
             .kill_on_drop(true)
             .stdin(Stdio::null())
@@ -210,7 +223,7 @@ impl DesktopSession {
         let dns =
             DnsServer::from_socket(socket, DnsResponder::live(move || reader.zones_at(ip), 0))
                 .map_err(|_| "DNS 初始化失败")?;
-        let proxy = traced_proxy(dir, self.ctx.clone(), addr, logs);
+        let proxy = traced_proxy(dir, self.ctx.clone(), addr, logs.clone());
         let result = tokio::select! {
             _=&mut stop=>Ok(()),
             _=dns.serve_until(pending())=>Err("DNS 监听异常结束".into()),
@@ -219,7 +232,7 @@ impl DesktopSession {
                 ctrl.write_all(b"S").await.map_err(|_|"控制通道中断")?;
                 let tag=timeout(Duration::from_secs(140),ctrl.read_u8()).await.map_err(|_|"系统设置超时")?.map_err(|_|"接入失败，请检查 DNS、证书或代理例外")?;
                 if tag!=b'R'{return Err(helper_error(tag).into())}
-                timeout(Duration::from_secs(55),verify(&hosts[0])).await.map_err(|_|"系统 HTTPS 自检超时")??;
+                timeout(Duration::from_secs(55),verify(&hosts[0],addr,&logs)).await.map_err(|_|"系统 HTTPS 自检超时")??;
                 ready(addr.to_string());
                 if let Ok(tag)=ctrl.read_u8().await && tag!=b'X' { return Err(helper_error(tag).into()); }
                 Err("系统接入已结束或到期，请重新启动接入".into())
@@ -268,7 +281,7 @@ mod tests {
         let mut child = Command::new("/usr/bin/osascript")
             .args(["-e", &script, &code])
             .arg(&path)
-            .args(["welcome.hub.xjtu.cn", "1234"])
+            .args(["new-service.hub.xjtu.cn", "1234"])
             .kill_on_drop(true)
             .spawn()
             .unwrap();

@@ -8,7 +8,7 @@ function Get-CharonDnsTag([string]$Address, [string[]]$Domains, [guid]$Token) {
         throw 'Invalid Charon DNS session'
     }
     foreach ($domain in $Domains) {
-        if ($domain -notin @('openlife.hub.xjtu.cn','welcome.hub.xjtu.cn','chat.hub.xjtu.cn')) {
+        if ($domain -ne '.hub.xjtu.cn' -and $domain -cnotmatch '\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.hub\.xjtu\.cn\z') {
             throw 'Invalid Charon DNS namespace'
         }
     }
@@ -49,8 +49,12 @@ function Test-CharonDns([string]$Address, [string[]]$Domains, [guid]$Token) {
         foreach ($line in [IO.File]::ReadLines($file)) {
             $fields = $line.Split('#')[0].Trim() -split '\s+'
             foreach ($alias in @($fields | Select-Object -Skip 1)) {
-                $i = [array]::IndexOf($Domains,$alias.TrimEnd('.').ToLowerInvariant())
-                if ($i -ge 0) { return (50 + $i) }
+                $key = $alias.TrimEnd('.').ToLowerInvariant()
+                if ($key -eq 'hub.xjtu.cn' -or $key.EndsWith('.hub.xjtu.cn')) {
+                    $i = [array]::IndexOf($Domains,$key)
+                    if ($i -ge 0 -and $i -lt 3) { return (50 + $i) }
+                    return 53
+                }
             }
         }
     }
@@ -62,16 +66,16 @@ function Test-CharonDns([string]$Address, [string[]]$Domains, [guid]$Token) {
     foreach ($rule in $rules) {
         foreach ($ns in $rule.Namespace) {
             $key = ([string]$ns).Trim().TrimEnd('.').ToLowerInvariant()
-            $i = [array]::IndexOf($Domains,$key)
-            if ($i -ge 0) { return (35 + $i) }
-            # A suffix or root rule is not an exact collision. Keep it intact.
-            # Refuse to override required validation or encryption policies.
-            foreach ($domain in $Domains) {
-                if ((!$key -or ($key.StartsWith('.') -and $domain.EndsWith($key))) -and
-                    ($rule.DnsSecValidationRequired -or $rule.DnsSecQueryIPsecRequired -or
-                    $rule.DirectAccessQueryIPsecRequired -or $rule.DnsSecQueryIPsecEncryptionRequired)) {
-                    return 34
-                }
+            # Reserve the entire namespace, including services not yet registered.
+            if ($key -eq 'hub.xjtu.cn' -or $key.EndsWith('.hub.xjtu.cn')) {
+                $i = [array]::IndexOf($Domains,$key)
+                if ($i -ge 0 -and $i -lt 3) { return (35 + $i) }
+                return 38
+            }
+            if ((!$key -or $key -in @('.xjtu.cn','.cn')) -and
+                ($rule.DnsSecValidationRequired -or $rule.DnsSecQueryIPsecRequired -or
+                $rule.DirectAccessQueryIPsecRequired -or $rule.DnsSecQueryIPsecEncryptionRequired)) {
+                return 34
             }
         }
     }
@@ -81,10 +85,7 @@ function Test-CharonDns([string]$Address, [string[]]$Domains, [guid]$Token) {
 function Install-CharonDns([string]$Address, [string[]]$Domains, [guid]$Token) {
     $ErrorActionPreference = 'Stop'
     $tag = Get-CharonDnsTag $Address $Domains $Token
-    foreach ($domain in $Domains) {
-        Add-DnsClientNrptRule -Namespace $domain -NameServers $Address -Comment $tag -DisplayName "Charon $domain" -Confirm:$false
-    }
-    # The non-elevated watchdog verifies system resolution for every name and
-    # pins the local HTTPS leaf. Effective-policy output varies across editions.
-    # The admin journal rolls back partial additions even on this function's error.
+    # A leading dot selects an NRPT suffix rule. Only the local responder
+    # decides whether a service is currently registered and healthy.
+    Add-DnsClientNrptRule -Namespace '.hub.xjtu.cn' -NameServers $Address -Comment $tag -DisplayName 'Charon .hub.xjtu.cn' -Confirm:$false
 }

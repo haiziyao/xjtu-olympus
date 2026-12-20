@@ -1,6 +1,6 @@
 //! Desktop overrides never edit the CLI profile or copy its credentials.
 use super::{DEFAULT_ATLAS_URL, configured_client};
-use crate::{SERVICES, directory::SUFFIX};
+use crate::directory::SUFFIX;
 use charon_core::atlas::{AtlasClient, Snapshot};
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
@@ -174,11 +174,10 @@ pub struct Catalog {
     pub ttl: u64,
 }
 
-fn summarize(snapshot: Snapshot) -> Catalog {
+pub(super) fn summarize(snapshot: &Snapshot) -> Catalog {
     let mut instances = 0;
     let mut sites = Vec::new();
-    for (name, endpoints) in snapshot.services {
-        let supported = SERVICES.contains(&name.as_str());
+    for (name, endpoints) in &snapshot.services {
         let count = endpoints
             .iter()
             .filter(|ep| {
@@ -186,13 +185,11 @@ fn summarize(snapshot: Snapshot) -> Catalog {
                     && ep.addr.port() != 0
             })
             .count();
-        if supported {
-            instances += count;
-        }
+        instances += count;
         sites.push(Site {
             domain: format!("{name}.{SUFFIX}"),
             instances: count,
-            supported,
+            supported: count > 0,
         });
     }
     Catalog {
@@ -210,6 +207,7 @@ pub async fn fetch_catalog() -> Result<Catalog, String> {
         .fetch(None)
         .await
         .map_err(|_| "获取 Atlas 服务目录失败")?
+        .as_ref()
         .map(summarize)
         .ok_or_else(|| "Atlas 未返回服务目录".into())
 }
@@ -303,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_counts_only_approved_instances_without_site_requests() {
+    fn catalog_accepts_new_web_services_and_rejects_non_campus_instances() {
         let one = Endpoint {
             addr: "10.2.3.4:8000".parse().unwrap(),
             https: false,
@@ -316,21 +314,24 @@ mod tests {
             addr: "127.0.0.1:80".parse().unwrap(),
             https: false,
         };
-        let catalog = summarize(Snapshot {
+        let catalog = summarize(&Snapshot {
             etag: None,
             direct: false,
             ttl: 30,
             services: [
                 ("chat".into(), vec![one, two, local]),
-                ("unapproved".into(), vec![one]),
+                ("new-api".into(), vec![Endpoint { https: true, ..one }]),
+                ("off-campus".into(), vec![local]),
             ]
             .into(),
         });
-        assert_eq!(catalog.instances, 2);
-        assert_eq!(catalog.sites.len(), 2);
+        assert_eq!(catalog.instances, 3);
+        assert_eq!(catalog.sites.len(), 3);
         assert_eq!(catalog.sites[0].domain, "chat.hub.xjtu.cn");
         assert_eq!(catalog.sites[0].instances, 2);
-        assert!(!catalog.sites[1].supported);
+        assert!(catalog.sites[1].supported);
+        assert_eq!(catalog.sites[1].domain, "new-api.hub.xjtu.cn");
+        assert!(!catalog.sites[2].supported);
         assert!(!catalog.direct);
     }
 }

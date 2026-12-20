@@ -16,7 +16,8 @@ class Journal:
         if not isinstance(self.data, dict) or self.data.keys() - {'alias', 'cert', 'hosts', 'resolver'}:
             raise RuntimeError('无法识别 Charon 恢复记录')
         for host in self.data.get('hosts', []):
-            if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}\.hub\.xjtu\.cn', host):
+            if host != '*.hub.xjtu.cn' and not re.fullmatch(
+                    r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.hub\.xjtu\.cn', host):
                 raise RuntimeError('无效的恢复域名')
 
     def set(self, key, value=None):

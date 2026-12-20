@@ -20,8 +20,8 @@ from macos_bypass import Bypass
 from macos_recovery import locked
 
 HOST = 'openlife.hub.xjtu.cn'
-WELCOME = 'welcome.hub.xjtu.cn'
-ALLOWED = {HOST, WELCOME, 'chat.hub.xjtu.cn'}
+HUB_PATTERN = '*.hub.xjtu.cn'
+SERVICE_HOST = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.hub\.xjtu\.cn')
 SEC = '/usr/bin/security'
 CHAIN = '/Library/Keychains/System.keychain'
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -202,9 +202,10 @@ def host_list(line, atlas):
     if len(names) != 1:
         raise RuntimeError('域名列表缺失或重复')
     hosts = names[0].split(',')
-    if not set(hosts) <= (ALLOWED if atlas else {HOST}) or len(set(hosts)) != len(hosts):
+    if (len(set(hosts)) != len(hosts) or any(not SERVICE_HOST.fullmatch(h) for h in hosts)
+            or (not atlas and hosts != [HOST])):
         raise RuntimeError('域名未授权或重复')
-    return sorted(hosts, key=lambda name: name != WELCOME)
+    return hosts
 
 
 def check_leaf(details, hosts):
@@ -216,7 +217,12 @@ def check_leaf(details, hosts):
 
 
 def verify_page(status, body, atlas):
-    if status != 200 or not body or (not atlas and b'Welcome to XJTU-Launcher' not in body):
+    # API services may respond to GET / with 401, 404 or 405. System
+    # integration checks HTTPS reachability separately from app health.
+    if atlas and 200 <= status <= 599:
+        print(f'HTTPS 已返回 HTTP {status}，响应 {len(body)} 字节')
+        return
+    if status != 200 or not body or b'Welcome to XJTU-Launcher' not in body:
         raise RuntimeError(f'HTTPS 页面检查失败 HTTP {status}，响应 {len(body)} 字节')
     print(f'HTTPS 页面检查成功 HTTP 200，响应 {len(body)} 字节')
 
@@ -244,6 +250,7 @@ def supervise(html, work, child, uid, gid, stack, journal=None):
         raise RuntimeError('Charon 启动失败，正在清理独立回环地址')
     hosts = host_list(line.decode(), atlas)
     primary = hosts[0]
+    scope = [HUB_PATTERN] if atlas else hosts
     print('本次服务域名', ', '.join(hosts))
     # Drain access logs without executing any user-controlled code as root.
     import threading
@@ -280,7 +287,7 @@ def supervise(html, work, child, uid, gid, stack, journal=None):
         if mode != ['--interactive'] or not sys.stdin.isatty():
             return
         print('可选的日常浏览器验收将在系统钥匙串中临时信任本次非 CA 证书（本机所有用户），')
-        print('并在系统代理启用时仅为以下域名增加 Wi-Fi 代理例外', ', '.join(hosts))
+        print('并在系统代理启用时仅为以下域名增加 Wi-Fi 代理例外', ', '.join(scope))
         print('Ctrl+C 停止并清理，最长 12 小时。直接回车则清理退出。')
         try:
             answer = input('允许以上变更并继续验收请输入 YES：').strip()
@@ -291,13 +298,13 @@ def supervise(html, work, child, uid, gid, stack, journal=None):
             print('未确认系统接入，结束自检，不更改系统信任和代理。')
             return
         print('已确认系统接入，开始校验证书及代理配置。')
-    bypasses = [Bypass('Wi-Fi', host, journal) for host in hosts]
+    bypasses = [Bypass('Wi-Fi', host, journal) for host in scope]
     policy()
     # Chromium ignores policy-string trust entries. Verify the leaf
     # before adding it, and restrict the temporary trust to SSL.
     details = sp.check_output(['/usr/bin/openssl', 'x509', '-inform', 'DER',
                                '-in', cert, '-noout', '-text'], text=True)
-    check_leaf(details, hosts)
+    check_leaf(details, scope)
     print('正在添加本次临时 SSL 信任。')
     if installed(fingerprint):
         raise RuntimeError('同一证书已存在，保留原有系统信任')
@@ -314,7 +321,7 @@ def supervise(html, work, child, uid, gid, stack, journal=None):
     while time.monotonic() < deadline:
         if server.poll() is not None:
             raise RuntimeError('Charon 已退出')
-        active, exempt = policy(hosts)
+        active, exempt = policy(scope)
         if active and not exempt:
             if last_write is not None and time.monotonic() - last_write < 5:
                 raise RuntimeError('代理例外遭覆盖，停止以避免反复改写')
@@ -323,7 +330,7 @@ def supervise(html, work, child, uid, gid, stack, journal=None):
                 bypass.ensure()
             last_write = time.monotonic()
             time.sleep(1)
-            if policy(hosts) == (True, False):
+            if policy(scope) == (True, False):
                 raise RuntimeError('Wi-Fi 例外未生效')
             verified = None
         if verified != active:

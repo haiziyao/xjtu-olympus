@@ -1,7 +1,11 @@
 //! One normal-user watchdog per session. Only the machine DNS and public leaf
 //! require elevation. Neither the TLS private key nor login data leaves Rust.
 use crate::{
-    DesktopSession, desktop::configured_client, directory::Directory, logs::Logs, tls, traced_proxy,
+    DesktopSession, browser_tls,
+    desktop::configured_client,
+    directory::{Directory, SUFFIX},
+    logs::Logs,
+    traced_proxy,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use charon_core::{DnsResponder, DnsServer, serve_https};
@@ -40,6 +44,8 @@ fn error(code: i32) -> String {
         32 => "无法读取 Windows 分域规则或 hosts，请检查 DNS 客户端服务及权限",
         33 => "Windows 未能写入分域规则，已撤销本次变更，请检查本机策略和权限",
         34 => "已有 DNS 安全策略要求验证或加密，已保留原策略",
+        38 => "hub.xjtu.cn 已有分域规则，已保留原规则",
+        53 => "hosts 已有 hub.xjtu.cn 范围内的映射，已保留原映射",
         25 => "Windows 代理例外读写失败",
         26 => "管理员授权取消或无法启动，未重试",
         28 => "系统 DNS 未解析到 Charon，请检查现有 DNS 策略",
@@ -73,13 +79,11 @@ async fn watch(
     ready: impl FnOnce(String),
     mut stop: oneshot::Receiver<()>,
 ) -> Result<(), String> {
-    if hosts.is_empty()
-        || !hosts.iter().all(|h| {
-            crate::SERVICES
-                .iter()
-                .any(|s| *h == format!("{s}.hub.xjtu.cn"))
-        })
-    {
+    // Only one validated probe is needed. The directory is unbounded and
+    // dynamic; never interpolate arbitrary service names into elevated code.
+    let probe = hosts.first().ok_or("缺少接入探测域名")?;
+    let (label, suffix) = probe.split_once('.').ok_or("无效接入域名")?;
+    if suffix != SUFFIX || charon_core::WebZone::new(SUFFIX, ip, [label]).is_err() {
         return Err("无效接入域名".into());
     }
     if stop.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
@@ -87,7 +91,7 @@ async fn watch(
     }
     let params = format!(
         "$address='{ip}';$domains=@('{}');$der='{}';\n",
-        hosts.join("','"),
+        probe,
         STANDARD.encode(der)
     );
     let admin = format!(
@@ -150,7 +154,7 @@ impl DesktopSession {
         let (ip, tcp, udp) = bind().await?;
         let (dir, hosts) =
             Directory::start(client, snapshot, ip).map_err(|_| "没有可接入网页服务")?;
-        let (cfg, der) = tls(&hosts, None).map_err(|_| "生成站点证书失败")?;
+        let (cfg, der) = browser_tls().map_err(|_| "生成站点证书失败")?;
         let reader = dir.clone();
         let dns = DnsServer::from_socket(udp, DnsResponder::live(move || reader.zones(), 0))
             .map_err(|_| "DNS 初始化失败")?;
@@ -166,7 +170,14 @@ impl DesktopSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use charon_core::{WebZone, WebZones};
+    use axum::{Json, Router, response::IntoResponse, routing::get};
+    use charon_core::{WebProxy, atlas::AtlasClient};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU16, Ordering},
+    };
+    use std::time::Instant;
+
     #[test]
     #[ignore = "Windows hosted runner only"]
     fn windows_browser_roundtrip_policy_preflight() {
@@ -179,11 +190,13 @@ function Get-DnsClientNrptPolicy([switch]$Effective) { $policy }
 function Add-DnsClientNrptRule { throw 'unexpected write' }
 function Remove-DnsClientNrptRule { throw 'unexpected removal' }
 $id = [guid]::NewGuid()
-$names = @('welcome.hub.xjtu.cn','openlife.hub.xjtu.cn')
+$names = @('seed.hub.xjtu.cn')
 $policy = [pscustomobject]@{Namespace='.xjtu.cn'}
 if ((Test-CharonDns '127.0.0.2' $names $id) -ne 0) { exit 1 }
-$policy = [pscustomobject]@{Namespace='OpenLife.Hub.XJTU.CN.'}
-if ((Test-CharonDns '127.0.0.2' $names $id) -ne 36) { exit 2 }
+$policy = [pscustomobject]@{Namespace='Seed.Hub.XJTU.CN.'}
+if ((Test-CharonDns '127.0.0.2' $names $id) -ne 35) { exit 2 }
+$policy = [pscustomobject]@{Namespace='added.hub.xjtu.cn'}
+if ((Test-CharonDns '127.0.0.2' $names $id) -ne 38) { exit 4 }
 $policy = [pscustomobject]@{Namespace='.xjtu.cn'; DnsSecValidationRequired=$true}
 if ((Test-CharonDns '127.0.0.2' $names $id) -ne 34) { exit 3 }
 exit 0
@@ -195,23 +208,120 @@ exit 0
             .unwrap();
         assert!(status.success(), "DNS policy checks failed: {status}");
     }
+    const ADDED: &str = "added.hub.xjtu.cn";
+
+    async fn exercise(dir: Directory, port: Arc<AtomicU16>) -> Result<(), String> {
+        // New PowerShell process on each request: no DNS override, custom root,
+        // pooled TLS connection or application-level address cache.
+        for value in [18080, 19090, 0] {
+            port.store(value, Ordering::SeqCst);
+            timeout(Duration::from_secs(15), async {
+                while dir
+                    .routes()
+                    .resolve(ADDED, Instant::now())
+                    .map_or(0, |endpoint| endpoint.addr.port())
+                    != value
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .map_err(|_| "Atlas refresh timed out")?;
+            let script = if value == 0 {
+                format!(
+                    r#"
+for ($i = 0; $i -lt 10; $i++) {{
+    try {{ $ips = [Net.Dns]::GetHostAddresses('{ADDED}') }}
+    catch [Net.Sockets.SocketException] {{ exit 0 }}
+    if (!$ips.Count) {{ exit 0 }}
+    Start-Sleep -Milliseconds 500
+}}
+exit 1"#
+                )
+            } else {
+                format!(
+                    r#"
+$ErrorActionPreference = 'Stop'
+$r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -Uri 'https://{ADDED}/'
+if ($r.Content -ne 'port-{value}') {{ exit 1 }}"#
+                )
+            };
+            let status = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .status()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err(format!("Windows DNS/HTTPS failed for port {value}"));
+            }
+            println!("Windows dynamic DNS/HTTPS verified for {ADDED}, port {value}");
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "isolated Windows runner only: modifies DNS and TLS trust"]
     async fn windows_browser_roundtrip() {
         let (ip, tcp, udp) = bind().await.unwrap();
-        let hosts = vec!["openlife.hub.xjtu.cn".to_string()];
-        let (cfg, der) = tls(&hosts, None).unwrap();
-        let zones =
-            WebZones::new([WebZone::new("hub.xjtu.cn", ip, ["openlife"]).unwrap()]).unwrap();
-        let dns = DnsServer::from_socket(udp, DnsResponder::new(zones, 0)).unwrap();
-        let router = axum::Router::new().route("/", axum::routing::get(|| async { "Charon" }));
+        let port = Arc::new(AtomicU16::new(0));
+        let stage = port.clone();
+        let atlas = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            AtlasClient::new(&format!("http://{}", atlas.local_addr().unwrap()), "prod").unwrap();
+        let mock = Router::new().route("/api/v1/nodes", get(move || {
+            let value = stage.load(Ordering::SeqCst);
+            async move {
+                Json(serde_json::json!({"ttl":4,"nodes":[{"group":"prod","campus_ip":"10.0.0.1","services":[
+                    {"service_name":"seed","protocol":"http","port":8080,"healthy":true},
+                    {"service_name":"added","protocol":"http","port":value.max(1),"healthy":value!=0}
+                ]}]}))
+            }
+        }));
+        tokio::spawn(async move { axum::serve(atlas, mock).await.unwrap() });
+        let initial = client.fetch(None).await.unwrap().unwrap();
+        let (dir, hosts) = Directory::start(client, initial, ip).unwrap();
+        assert_eq!(hosts, ["seed.hub.xjtu.cn"]);
+        let (cfg, der) = browser_tls().unwrap();
+        let reader = dir.clone();
+        let dns =
+            DnsServer::from_socket(udp, DnsResponder::live(move || reader.zones(), 0)).unwrap();
+        let reader = dir.clone();
+        let routes = dir.clone();
+        let router = WebProxy::with_live_forwarder(
+            move || reader.zones(),
+            move |host, _| {
+                let endpoint = routes.routes().resolve(&host, Instant::now());
+                async move {
+                    let ep = endpoint.ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+                    Ok(format!("port-{}", ep.addr.port()).into_response())
+                }
+            },
+        )
+        .router();
         let (tx, rx) = oneshot::channel();
-        let mut verified = false;
+        let (ready, started) = oneshot::channel();
+        let checks = async move {
+            started.await.map_err(|_| "watchdog did not start")?;
+            let result = exercise(dir, port).await;
+            let _ = tx.send(());
+            result
+        };
+        let watchdog = watch(
+            ip,
+            &hosts,
+            &der,
+            |_| {
+                let _ = ready.send(());
+            },
+            rx,
+        );
         tokio::select! {
-        _=dns.serve_until(pending())=>panic!("DNS stopped"),
-        _=serve_https(tcp,router,cfg,pending())=>panic!("HTTPS stopped"),
-        result=watch(ip,&hosts,&der,|_|{verified=true;tx.send(()).unwrap()},rx)=>result.unwrap()
+            _=dns.serve_until(pending())=>panic!("DNS stopped"),
+            _=serve_https(tcp,router,cfg,pending())=>panic!("HTTPS stopped"),
+            results=async { tokio::join!(watchdog, checks) }=>{
+                results.0.unwrap();
+                results.1.unwrap();
+            }
         }
-        assert!(verified);
     }
 }

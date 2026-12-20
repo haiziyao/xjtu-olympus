@@ -1,0 +1,126 @@
+"""Hosted macOS only. Real resolver and HTTPS, trust scoped to the test client."""
+from contextlib import ExitStack
+from http.client import HTTPSConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import platform
+import select
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+BASE = 'ci-initial.hub.xjtu.cn'
+NEW = 'ci-added.hub.xjtu.cn'
+
+
+class Atlas(BaseHTTPRequestHandler):
+    port = None
+
+    def do_GET(self):
+        assert self.path == '/api/v1/nodes?group=test'
+        assert self.headers['X-XJTU-Atlas-Secret'] == 'X-XJTU-Atlas-Secret'
+        services = {BASE: 8080}
+        if self.port:
+            services[NEW] = self.port
+        node = dict(group='test', campus_ip='10.12.0.5', services=[
+            dict(service_name=name.split('.')[0], port=port, protocol='http', healthy=True)
+            for name, port in services.items()
+        ])
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(dict(ttl=2, nodes=[node])).encode())
+
+
+def until(predicate, message):
+    for _ in range(60):
+        if predicate():
+            return
+        time.sleep(0.2)
+    raise RuntimeError(message)
+
+
+def lookup(name):
+    try:
+        return set(socket.gethostbyname_ex(name)[2])
+    except socket.gaierror:
+        return set()
+
+
+def run(binary):
+    # Load the same loopback and resolver primitives embedded by browser.rs.
+    examples = ROOT / 'core/examples'
+    sys.path.insert(0, str(examples))
+    import openlife_macos as helper
+    from macos_recovery import Journal
+    source = ROOT / 'runtime/src/browser_macos.py'
+    exec(compile(source.read_text(), str(source), 'exec'), vars(helper))
+    assert not helper.RESOLVER.exists() and not helper.RESOLVER.is_symlink()
+    with tempfile.TemporaryDirectory(dir='/private/tmp') as tmp:
+        journal = Journal(Path(tmp))
+        with ExitStack() as stack:
+            ip, listener = helper.bind_entry(stack, journal)
+            atlas = stack.enter_context(HTTPServer(('127.0.0.1', 0), Atlas))
+            # Drop root for the entire Rust process, including private key generation.
+            child = subprocess.Popen([binary, str(atlas.server_port)], stdin=listener,
+                                     stdout=subprocess.PIPE, user=int(os.environ['SUDO_UID']),
+                                     group=int(os.environ['SUDO_GID']), extra_groups=[])
+            stack.callback(helper.close_server, child)
+            threading.Thread(target=atlas.serve_forever, daemon=True).start()
+            stack.callback(atlas.shutdown)
+            assert select.select([child.stdout], [], [], 15)[0], 'No certificate'
+            size = int.from_bytes(child.stdout.read(4), 'big')
+            assert 0 < size < 16384
+            der = child.stdout.read(size)
+            details = subprocess.check_output(['/usr/bin/openssl', 'x509', '-inform', 'DER',
+                                               '-noout', '-text'], input=der).decode()
+            helper.check_leaf(details, [helper.HUB_PATTERN])
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.load_verify_locations(cadata=der)
+            helper.resolver(stack, journal)
+
+            def endpoint(name):
+                if lookup(name) != {ip}:
+                    return None
+                connection = HTTPSConnection(name, context=ctx, timeout=3)
+                try:
+                    connection.connect()
+                    assert connection.sock.getpeername()[0] == ip
+                    assert connection.sock.getpeercert(binary_form=True) == der
+                    connection.request('GET', '/')
+                    return connection.getresponse().read().decode()
+                finally:
+                    connection.close()
+
+            until(lambda: endpoint(BASE) == '10.12.0.5:8080', 'Initial service unavailable')
+            for port in (8100, 8200):
+                Atlas.port = port
+                until(lambda: endpoint(NEW) == f'10.12.0.5:{port}', 'Live update failed')
+            Atlas.port = None
+            until(lambda: not lookup(NEW), 'Removed service still resolves')
+            assert endpoint(BASE) == '10.12.0.5:8080' and child.poll() is None
+        assert not journal.data and not helper.RESOLVER.exists()
+        assert ip not in helper.addresses('lo0')
+    print('Verified live Atlas add, port change, withdrawal and cleanup with one TLS leaf')
+
+
+if __name__ == '__main__':
+    required = dict(GITHUB_ACTIONS='true', RUNNER_ENVIRONMENT='github-hosted',
+                    RUNNER_OS='macOS', RUNNER_ARCH='ARM64')
+    if (platform.system() != 'Darwin' or platform.machine() != 'arm64' or not __debug__
+            or any(os.getenv(k) != v for k, v in required.items())):
+        sys.exit('Only supported on disposable GitHub-hosted macOS ARM64 runners')
+    if os.geteuid():
+        subprocess.run(['/usr/bin/sudo', '-n', '/usr/bin/env',
+                        *[f'{k}={v}' for k, v in required.items()],
+                        '/usr/bin/python3', '-ISB', __file__, sys.argv[1]], check=True)
+    elif int(os.environ['SUDO_UID']) > 0:
+        run(Path(sys.argv[1]).resolve(strict=True))
+    else:
+        sys.exit('Expected a non-root runner user')

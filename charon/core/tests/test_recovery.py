@@ -25,7 +25,7 @@ class RecoveryTests(unittest.TestCase):
             pass
 
     def test_crash_and_recover_bypasses(self):
-        existing = ['localhost', demo.WELCOME]
+        existing = ['localhost', 'welcome.hub.xjtu.cn']
         domains = existing.copy()
 
         def run(cmd, *args):
@@ -36,9 +36,9 @@ class RecoveryTests(unittest.TestCase):
 
         with patch.object(demo.Bypass, '_run', side_effect=run):
             with locked(self.directory) as journal:
-                for host in demo.ALLOWED:
+                for host in [demo.HOST, 'welcome.hub.xjtu.cn', demo.HUB_PATTERN]:
                     demo.Bypass('Wi-Fi', host, journal).ensure()
-                self.assertNotIn(demo.WELCOME, journal.data['hosts'])
+                self.assertNotIn('welcome.hub.xjtu.cn', journal.data['hosts'])
             domains.append('new.example')
             with locked(self.directory) as journal:
                 demo.recover(journal)
@@ -96,10 +96,11 @@ class RecoveryTests(unittest.TestCase):
             remove.assert_not_called()
 
     def test_hosts_and_san(self):
-        line = 'upstream=atlas hosts=' + ','.join(sorted(demo.ALLOWED))
+        line = 'upstream=atlas hosts=web-42.hub.xjtu.cn,x.hub.xjtu.cn'
         hosts = demo.host_list(line, True)
-        self.assertEqual(hosts[0], demo.WELCOME)
-        for malformed in ['hosts=*.hub.xjtu.cn', 'hosts=', 'hosts=evil.example', line + ' ' + line]:
+        self.assertEqual(hosts, ['web-42.hub.xjtu.cn', 'x.hub.xjtu.cn'])
+        for malformed in ['hosts=*.hub.xjtu.cn', 'hosts=', 'hosts=evil.example', 'hosts=a.b.hub.xjtu.cn',
+                          'hosts=bad-.hub.xjtu.cn', 'hosts=-bad.hub.xjtu.cn', line + ' ' + line]:
             with self.assertRaises(RuntimeError):
                 demo.host_list(malformed, True)
         details = ('CA:FALSE\nTLS Web Server Authentication\nX509v3 Subject Alternative Name:\n   '
@@ -107,3 +108,15 @@ class RecoveryTests(unittest.TestCase):
         demo.check_leaf(details, hosts)
         with self.assertRaises(RuntimeError):
             demo.check_leaf(details + ', DNS:*.hub.xjtu.cn', hosts)
+
+    def test_wildcard_trust_stays_under_hub(self):
+        text = ('CA:FALSE\nTLS Web Server Authentication\n'
+                'X509v3 Subject Alternative Name:\n   DNS:*.hub.xjtu.cn')
+        demo.check_leaf(text, [demo.HUB_PATTERN])
+        for other in ['*.xjtu.cn', 'web.hub.xjtu.cn', '*.hub.xjtu.cn, DNS:evil.example']:
+            with self.assertRaises(RuntimeError):
+                demo.check_leaf(text.replace(demo.HUB_PATTERN, other), [demo.HUB_PATTERN])
+        with locked(self.directory) as journal:
+            journal.bypass('*.xjtu.cn', True)
+        with self.assertRaises(RuntimeError), locked(self.directory):
+            pass

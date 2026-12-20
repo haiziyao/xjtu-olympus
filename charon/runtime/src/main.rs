@@ -33,9 +33,12 @@ fn config() -> Result<(AtlasClient, AccountContext)> {
     ))
 }
 
-use axum::http::StatusCode;
 use charon_core::{DnsResponder, DnsServer, serve_https};
-use charon_runtime::{directory::Directory, tls, traced_proxy};
+use charon_runtime::{
+    desktop::check,
+    directory::{Directory, SUFFIX},
+    tls, traced_proxy,
+};
 use std::{future::pending, io::Write, net::Ipv4Addr, time::Duration};
 use tokio::net::TcpListener;
 
@@ -64,49 +67,6 @@ async fn watchdog() -> io::Result<()> {
     }
 }
 
-async fn check(hosts: &[String], addr: std::net::SocketAddr, der: &[u8]) -> Result<()> {
-    for host in hosts {
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .resolve(host, addr)
-            .add_root_certificate(reqwest::Certificate::from_der(der)?)
-            .timeout(Duration::from_secs(50))
-            .build()?;
-        let r = client
-            .get(format!("https://{host}:{}/", addr.port()))
-            .send()
-            .await?
-            .error_for_status()?;
-        let status = r.status();
-        let html = r.text().await?;
-        println!(
-            "unresolved webvpn refs: {} fetch calls: {}",
-            html.matches("webvpn.").count(),
-            html.matches("fetch(").count()
-        );
-        let marker = match host.split('.').next() {
-            Some("chat") => "Chat ·",
-            Some("openlife") => "OpenLife ·",
-            _ => "Welcome ·",
-        };
-        println!(
-            "{host} {status} bytes={} title={} vpn_runtime={}",
-            html.len(),
-            html.contains(marker),
-            html.contains("/wengine-vpn/") || html.contains("vpn_eval(")
-        );
-        if status != StatusCode::OK
-            || !html.contains(marker)
-            || html.contains("/wengine-vpn/")
-            || html.contains("vpn_eval(")
-        {
-            return Err("首页检查未通过".into());
-        }
-    }
-    Ok(())
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -125,7 +85,7 @@ async fn main() -> Result<()> {
     let (client, ctx) = config()?;
     let snapshot = client.fetch(None).await?.ok_or("Atlas 缺少初始快照")?;
     let (dir, hosts) = Directory::start(client, snapshot, ip)?;
-    let (cfg, der) = tls(&hosts, cert_file)?;
+    let (cfg, der) = tls(&[format!("*.{SUFFIX}")], cert_file)?;
     let reader = dir.clone();
     let dns = DnsServer::bind(port, DnsResponder::live(move || reader.zones(), 0)).await?;
     let logs = if probe {

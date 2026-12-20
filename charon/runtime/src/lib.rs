@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 mod archive;
-pub mod desktop;
 #[cfg(target_os = "macos")]
 pub mod browser;
+pub mod desktop;
 pub mod directory;
 mod transport;
 use axum::http::StatusCode;
@@ -11,7 +11,10 @@ pub use desktop::{DEFAULT_ATLAS_URL, DesktopSession};
 use std::{fs, io::Write, net::SocketAddr, sync::Arc};
 
 type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-const SERVICES: [&str; 3] = ["welcome", "chat", "openlife"];
+#[cfg(any(windows, target_os = "macos", test))]
+fn browser_tls() -> Result<(Arc<rustls::ServerConfig>, Vec<u8>)> {
+    tls(&[format!("*.{}", directory::SUFFIX)], None)
+}
 pub mod logs;
 
 use xjtu_login_core::{Account, AccountContext};
@@ -68,25 +71,30 @@ pub fn traced_proxy(
     addr: SocketAddr,
     logs: logs::Logs,
 ) -> WebProxy {
-    WebProxy::with_forwarder((*dir.zones()).clone(), move |host, req| {
-        let ctx = ctx.clone();
-        let routes = dir.routes();
-        let mut trace = logs.begin(addr, host.clone(), req.method(), req.uri().path());
-        async move {
-            let Some(ep) = routes.resolve(&host, std::time::Instant::now()) else {
-                return Err(trace.fail(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "服务已下线或 Atlas 目录过期",
-                ));
-            };
-            trace.selected(ep, routes.direct);
-            let response = transport::forward(&ctx, ep, routes.direct, req, &routes.names).await;
-            match response {
-                Ok(response) => Ok(trace.response(response)),
-                Err(error) => Err(trace.fail(error.status, error.reason)),
+    let reader = dir.clone();
+    WebProxy::with_live_forwarder(
+        move || reader.zones(),
+        move |host, req| {
+            let ctx = ctx.clone();
+            let routes = dir.routes();
+            let mut trace = logs.begin(addr, host.clone(), req.method(), req.uri().path());
+            async move {
+                let Some(ep) = routes.resolve(&host, std::time::Instant::now()) else {
+                    return Err(trace.fail(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "服务已下线或 Atlas 目录过期",
+                    ));
+                };
+                trace.selected(ep, routes.direct);
+                let response =
+                    transport::forward(&ctx, ep, routes.direct, req, &routes.names).await;
+                match response {
+                    Ok(response) => Ok(trace.response(response)),
+                    Err(error) => Err(trace.fail(error.status, error.reason)),
+                }
             }
-        }
-    })
+        },
+    )
 }
 
 #[cfg(windows)]

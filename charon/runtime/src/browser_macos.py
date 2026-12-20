@@ -66,11 +66,14 @@ def disconnected(control):
     return bool(select.select([control], [], [], 0)[0])
 
 
-def desktop_session(control, journal, domains, blob):
+def desktop_session(control, journal, probe, blob):
     phase(b'H')
-    hosts = host_list('hosts=' + domains, True)
+    if not SERVICE_HOST.fullmatch(probe):
+        raise RuntimeError('自检域名不属于服务域')
+    # Lease the suffix once. The Rust directory gates each live service.
+    scope = [HUB_PATTERN]
     phase(b'P')
-    policy(hosts)
+    policy(scope)
     with ExitStack() as stack:
         if disconnected(control):
             return
@@ -91,7 +94,7 @@ def desktop_session(control, journal, domains, blob):
             if disconnected(control):
                 return
             try:
-                if all(set(socket.gethostbyname_ex(h)[2]) == {ip} for h in hosts):
+                if set(socket.gethostbyname_ex(probe)[2]) == {ip}:
                     break
             except socket.gaierror:
                 pass
@@ -106,26 +109,24 @@ def desktop_session(control, journal, domains, blob):
                 if disconnected(control):
                     return
                 phase(b'C')
-                install_certificate(cert, hosts, journal, trust)
+                install_certificate(cert, scope, journal, trust)
                 phase(b'W')
-                bypasses = [Bypass('Wi-Fi', h, journal) for h in hosts]
-                for bypass in bypasses:
-                    trust.callback(bypass.restore)
+                bypass = Bypass('Wi-Fi', HUB_PATTERN, journal)
+                trust.callback(bypass.restore)
                 deadline = time.monotonic() + 12 * 3600
                 ready = False
                 last = None
                 while not disconnected(control) and time.monotonic() < deadline:
-                    active, exempt = policy(hosts)
+                    active, exempt = policy(scope)
                     if active and not exempt:
                         if last is not None and time.monotonic() - last < 5:
                             raise RuntimeError('代理例外被其他程序覆盖，已停止接入')
-                        for bypass in bypasses:
-                            if disconnected(control):
-                                return
-                            bypass.ensure()
+                        if disconnected(control):
+                            return
+                        bypass.ensure()
                         last = time.monotonic()
                         time.sleep(1)
-                        if policy(hosts) == (True, False):
+                        if policy(scope) == (True, False):
                             raise RuntimeError('Wi-Fi 代理例外未生效')
                     if not ready:
                         control.sendall(b'R')

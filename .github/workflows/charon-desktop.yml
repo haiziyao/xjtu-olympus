@@ -74,6 +74,13 @@ jobs:
           mkdir -p dist
           ditto -c -k --keepParent target/desktop/Charon.app "dist/Charon-$TARGET.zip"
 
+      - name: Verify macOS live service discovery and cleanup
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          python3 -m unittest discover -s charon/core/tests -p 'test_*.py'
+          cargo build -p charon-runtime --example macos_live --locked --release --target "$TARGET"
+          /usr/bin/python3 -ISB charon/runtime/tests/macos_live.py "target/$TARGET/release/examples/macos_live"
+
       - name: Build Windows or Linux executable
         if: runner.os != 'macOS'
         shell: bash

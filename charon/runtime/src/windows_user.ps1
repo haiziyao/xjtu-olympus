@@ -41,10 +41,15 @@ try {
     $request = [Net.HttpWebRequest]::Create("https://$($domains[0])/")
     $request.Timeout = 20000
     $request.AllowAutoRedirect = $false
-    $response = $request.GetResponse()
+    # An API-only service may legitimately return 401/404 for GET /.
+    # Require a TLS-verified HTTP response from this exact session.
+    try { $response = $request.GetResponse() }
+    catch [Net.WebException] {
+        $response = $_.Exception.Response
+        if (!$response) { throw }
+    }
     try {
-        if ([int]$response.StatusCode -ne 200 -or
-            [Convert]::ToBase64String($request.ServicePoint.Certificate.GetRawCertData()) -ne $der) { throw 'Wrong endpoint' }
+        if ([Convert]::ToBase64String($request.ServicePoint.Certificate.GetRawCertData()) -cne $der) { throw 'Wrong endpoint' }
     } finally { $response.Dispose() }
     [Console]::Out.WriteLine('READY')
     [Console]::Out.Flush()

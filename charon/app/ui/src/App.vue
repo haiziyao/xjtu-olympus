@@ -149,16 +149,15 @@ const stats = computed(() => [
   },
 ]);
 const online = computed(() => sites.value.filter((s) => s.healthy).length);
+// Presentation only. The Atlas catalog controls which rows are present.
+const labels = new Map([
+  ["openlife", "OpenLife"],
+  ["chat", "Chat"],
+  ["welcome", "Welcome"],
+]);
 function siteName(host: string) {
   const label = host.split(".")[0] || host;
-  return (
-    (
-      { openlife: "OpenLife", chat: "Chat", welcome: "Welcome" } as Record<
-        string,
-        string
-      >
-    )[label] || label
-  );
+  return labels.get(label) ?? label;
 }
 function siteIcon(host: string) {
   return host.startsWith("welcome.")
@@ -166,6 +165,28 @@ function siteIcon(host: string) {
     : host.startsWith("chat.")
       ? MessagesSquare
       : Globe2;
+}
+
+let nextCatalogRefresh = 0;
+let loadingCatalog = false;
+async function refreshCatalog() {
+  if (testing.value || loadingCatalog || !connected.value || Date.now() < nextCatalogRefresh) return;
+  nextCatalogRefresh = Date.now() + 15_000;
+  loadingCatalog = true;
+  const id = epoch, previous = sites.value;
+  try {
+    const rows = await invoke<Site[]>("catalog_sites");
+    if (epoch !== id || !connected.value || testing.value || previous !== sites.value) return;
+    const old = new Map(previous.map((s) => [s.domain, s]));
+    sites.value = rows.map((site) => {
+      const last = old.get(site.domain);
+      return last && last.instances === site.instances ? last : site;
+    });
+  } catch {
+    // Keep the previous probe results on transient catalog failures.
+  } finally {
+    loadingCatalog = false;
+  }
 }
 let confirmationTimer: number,
   timer: number,
@@ -340,6 +361,7 @@ async function poll(force = false) {
   } catch (e) {
     if (id === epoch) notify(errorMessage(e));
   } finally {
+    if (id === epoch) void refreshCatalog();
     if (id === epoch && (refresh.value || force)) await loadLogs();
     polling = false;
   }

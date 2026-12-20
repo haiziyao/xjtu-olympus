@@ -1,10 +1,9 @@
 //! 桌面端的短时探测仅占用一个动态回环端口，不注册系统代理、DNS 或证书。
-use crate::{
-    directory::{Directory, SUFFIX},
-    logs::Logs,
-    tls, traced_proxy,
+use crate::{directory::Directory, logs::Logs, tls, traced_proxy};
+use charon_core::{
+    atlas::{AtlasClient, Snapshot},
+    serve_https,
 };
-use charon_core::{atlas::AtlasClient, serve_https};
 use reqwest::{Certificate, Client, redirect::Policy};
 use std::{
     future::pending,
@@ -48,12 +47,29 @@ impl DesktopSession {
     }
 
     pub async fn probe(&self, logs: Logs) -> Result<(), String> {
+        let (_, result) = self.probe_catalog(logs).await?;
+        result
+    }
+
+    /// Use one snapshot for the displayed services and the probe targets.
+    pub async fn probe_catalog(&self, logs: Logs) -> Result<(Catalog, Result<(), String>), String> {
         let client = configured_client().await?;
         let snapshot = client
             .fetch(None)
             .await
             .map_err(|_| "获取 Atlas 服务目录失败")?
             .ok_or("Atlas 未返回服务目录")?;
+        let catalog = catalog::summarize(&snapshot);
+        let result = self.probe_snapshot(logs, client, snapshot).await;
+        Ok((catalog, result))
+    }
+
+    async fn probe_snapshot(
+        &self,
+        logs: Logs,
+        client: AtlasClient,
+        snapshot: Snapshot,
+    ) -> Result<(), String> {
         let (dir, hosts) = Directory::start(client, snapshot, Ipv4Addr::LOCALHOST)
             .map_err(|_| "Atlas 当前没有可用的网页服务")?;
         let (cfg, der) = tls(&hosts, None).map_err(|_| "生成临时证书失败")?;
@@ -71,7 +87,12 @@ impl DesktopSession {
     }
 }
 
-async fn check(hosts: &[String], addr: SocketAddr, der: &[u8]) -> Result<(), String> {
+/// An API can reject GET / or require login while remaining reachable.
+pub fn reachable(status: u16) -> bool {
+    matches!(status, 200..=399 | 401 | 403 | 404 | 405)
+}
+
+pub async fn check(hosts: &[String], addr: SocketAddr, der: &[u8]) -> Result<(), String> {
     let cert = Certificate::from_der(der).map_err(|_| "读取临时证书失败")?;
     let mut builder = Client::builder()
         .no_proxy()
@@ -84,24 +105,33 @@ async fn check(hosts: &[String], addr: SocketAddr, der: &[u8]) -> Result<(), Str
         builder = builder.resolve(host, addr);
     }
     let client = builder.build().map_err(|_| "创建本机探测客户端失败")?;
+    if hosts.is_empty() {
+        return Err("Atlas 当前没有可用的网页服务".into());
+    }
     let mut failed = Vec::new();
-    for (service, api) in [
-        ("welcome", "/api/info"),
-        ("chat", "/api/messages"),
-        ("openlife", "/api/posts"),
-    ] {
-        let host = format!("{service}.{SUFFIX}");
-        if !hosts.contains(&host) {
-            failed.push(service);
-            continue;
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut pending = hosts.iter();
+    loop {
+        while tasks.len() < 4 {
+            let Some(host) = pending.next() else {
+                break;
+            };
+            let host = host.clone();
+            let client = client.clone();
+            tasks.spawn(async move {
+                let ok = read(&client, &format!("https://{host}:{}/", addr.port())).await;
+                (host, ok)
+            });
         }
-        let base = format!("https://{host}:{}", addr.port());
-        let home = read(&client, &base, "/").await;
-        let data = read(&client, &base, api).await;
-        if !home || !data {
-            failed.push(service);
+        let Some(done) = tasks.join_next().await else {
+            break;
+        };
+        let (host, ok) = done.map_err(|_| "探测任务异常退出")?;
+        if !ok {
+            failed.push(host);
         }
     }
+    failed.sort();
     if failed.is_empty() {
         Ok(())
     } else {
@@ -112,11 +142,11 @@ async fn check(hosts: &[String], addr: SocketAddr, der: &[u8]) -> Result<(), Str
     }
 }
 
-async fn read(client: &Client, base: &str, path: &str) -> bool {
-    let Ok(mut response) = client.get(format!("{base}{path}")).send().await else {
+async fn read(client: &Client, url: &str) -> bool {
+    let Ok(mut response) = client.get(url).send().await else {
         return false;
     };
-    let ok = response.status().is_success();
+    let ok = reachable(response.status().as_u16());
     let mut bytes = 0;
     loop {
         match response.chunk().await {
@@ -126,7 +156,7 @@ async fn read(client: &Client, base: &str, path: &str) -> bool {
                     return false;
                 }
             }
-            Ok(None) => return ok && bytes > 0,
+            Ok(None) => return ok,
             Err(_) => return false,
         }
     }
@@ -135,6 +165,26 @@ async fn read(client: &Client, base: &str, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn probes_new_services_at_root_without_requiring_site_specific_content() {
+        let hosts = vec!["new-api.hub.xjtu.cn".into(), "other.hub.xjtu.cn".into()];
+        let (cfg, der) = tls(&hosts, None).unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new()
+            .route(
+                "/",
+                axum::routing::get(|| async { axum::http::StatusCode::NO_CONTENT }),
+            )
+            .fallback(|| async { axum::http::StatusCode::BAD_GATEWAY });
+        tokio::select! {
+            _=serve_https(listener,app,cfg,pending())=>panic!("server stopped"),
+            result=check(&hosts,addr,&der)=>result.unwrap()
+        }
+        assert!(reachable(404));
+        assert!(!reachable(502));
+    }
+
     #[test]
     fn desktop_session_can_be_shared() {
         fn shared<T: Send + Sync>() {}

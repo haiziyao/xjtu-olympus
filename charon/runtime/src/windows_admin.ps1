@@ -35,12 +35,19 @@ try {
     if ($check -ne 0) { $code = $check; throw 'DNS preflight failed' }
     $code = 23
     $leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($der))
+    # The complete SAN must be one DNSName: *.hub.xjtu.cn. Check its DER
+    # directly so localized certificate formatting cannot broaden the scope.
+    $san = @($leaf.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.17' })
+    $expected = [byte[]](@(0x30,0x0f,0x82,0x0d) + [Text.Encoding]::ASCII.GetBytes('*.hub.xjtu.cn'))
+    if ($san.Count -ne 1 -or [Convert]::ToBase64String($san[0].RawData) -cne [Convert]::ToBase64String($expected)) {
+        throw 'Invalid Charon leaf namespace'
+    }
     $basic = @($leaf.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' })
     if ($basic.Count -ne 1 -or $basic[0].CertificateAuthority -or $leaf.HasPrivateKey -or
         $leaf.NotAfter -gt (Get-Date).AddHours(25) -or
         $store.Certificates.Find('FindByThumbprint',$leaf.Thumbprint,$false).Count) { throw 'Invalid leaf' }
     if (!(Test-Path $journal)) { New-Item $journal -Force | Out-Null }
-    $record = @{id=$token; ip=$address; hosts=$domains; thumb=$leaf.Thumbprint; der=$der} | ConvertTo-Json -Compress
+    $record = @{id=$token; ip=$address; hosts=@('.hub.xjtu.cn'); thumb=$leaf.Thumbprint; der=$der} | ConvertTo-Json -Compress
     Set-ItemProperty -Path $journal -Name Session -Value $record -Type String
     $owned = $true
     $store.Add($leaf)
