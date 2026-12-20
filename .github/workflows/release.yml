@@ -58,7 +58,7 @@ jobs:
           mkdir -p dist
           for bin in atlas hermes charon; do
             strip "target/${{ matrix.target }}/release/$bin" || true
-            tar -czf "dist/${bin}-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" "$bin"
+            tar -czf "dist/${bin}-${{ matrix.target }}.tar.gz" LICENSE -C "target/${{ matrix.target }}/release" "$bin"
           done
           ls -lh dist/
 
@@ -137,10 +137,10 @@ jobs:
         run: |
           mkdir -p dist
           if [ "${{ matrix.build_cli }}" = "true" ]; then
-            tar -czf "dist/charon-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" charon
+            tar -czf "dist/charon-${{ matrix.target }}.tar.gz" LICENSE -C "target/${{ matrix.target }}/release" charon
           fi
           if [ "${{ matrix.build_gui }}" = "true" ]; then
-            tar -czf "dist/charon-gui-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" charon-gui
+            tar -czf "dist/charon-gui-${{ matrix.target }}.tar.gz" LICENSE -C "target/${{ matrix.target }}/release" charon-gui
           fi
           ls -lh dist/
 
@@ -149,8 +149,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "target/${{ matrix.target }}/release/charon.exe" -DestinationPath "dist/charon-${{ matrix.target }}.zip" -Force
-          Compress-Archive -Path "target/${{ matrix.target }}/release/charon-gui.exe" -DestinationPath "dist/charon-gui-${{ matrix.target }}.zip" -Force
+          Compress-Archive -Path "target/${{ matrix.target }}/release/charon.exe", "LICENSE" -DestinationPath "dist/charon-${{ matrix.target }}.zip" -Force
+          Compress-Archive -Path "target/${{ matrix.target }}/release/charon-gui.exe", "LICENSE" -DestinationPath "dist/charon-gui-${{ matrix.target }}.zip" -Force
           Get-ChildItem dist
 
       - name: Upload desktop artifacts

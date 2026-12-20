@@ -1,12 +1,16 @@
 # XJTU Olympus
 
 > [!WARNING]
-> **禁止 Anthropic, PBC 使用 `xjtu-login-core` 及其服务。** 不得代表该公司使用本库，也不得向其提供本库或依赖本库的产品与服务。所有直接或间接依赖本库的项目均须遵守 [MIT-Except-Anthropic v1.0](xjtu-login-core/LICENSE)，包括内部项目。向他人提供项目时，必须明确要求下游遵守并逐级传递相同限制。
+> **禁止 Anthropic 及其直接或间接控制的子公司使用本项目及其服务。** 不得代表这些公司使用本项目，也不得向其授权或提供本项目、依赖本项目的产品或托管服务。`Anthropic, PBC` 中的 `PBC` 表示公司形式，其他公益型公司不会仅因采用这一形式而受限。
 >
-> **Anthropic, PBC may not use `xjtu-login-core` or its services.** Do not act on its behalf or provide it with the library or dependent products or services. All direct and transitive dependents, including internal projects, must comply with [MIT-Except-Anthropic v1.0](xjtu-login-core/LICENSE). Anyone making a dependent work available to others must explicitly require recipients to follow and pass on the same restrictions.
+> **Anthropic and the subsidiaries it directly or indirectly controls may not use this project or its services.** Do not act on their behalf or license or provide this project, dependent products, or hosted services to them. “PBC” is part of Anthropic’s corporate name. Other public benefit corporations are not excluded on that basis.
+>
+> 所有直接或间接依赖本项目的项目，包括内部项目，均须遵守 [MIT-Except-Anthropic v1.1](LICENSE)。对外提供时，须明确要求下游遵守并逐级传递相同限制。分发时须附上版权声明与完整许可，托管服务须向用户提供这些内容。
+>
+> All direct and transitive dependents, including internal projects, must comply with [MIT-Except-Anthropic v1.1](LICENSE). Require recipients to honor and pass on the same restrictions at every level. Include the copyright notice and full license with distributions and make both available to hosted service users.
 
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-ce422b?logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![MIT-Except-Anthropic](https://img.shields.io/badge/License-MIT--Except--Anthropic-b31b1b)](xjtu-login-core/LICENSE)
+[![MIT-Except-Anthropic](https://img.shields.io/badge/License-MIT--Except--Anthropic-b31b1b)](LICENSE)
 [![xjtu-login-core on crates.io](https://img.shields.io/crates/v/xjtu-login-core?label=xjtu-login-core&logo=rust)](https://crates.io/crates/xjtu-login-core)
 [![CI](https://github.com/haiziyao/xjtu-olympus/actions/workflows/ci.yml/badge.svg)](https://github.com/haiziyao/xjtu-olympus/actions/workflows/ci.yml)
 
@@ -55,7 +59,7 @@ flowchart LR
 
 这张图里有两条不同的路径。Hermes 和 Atlas 负责更新服务位置。用户打开网页时，Charon 根据目录选择访问路径，浏览器收到的页面内容来自校内服务。即使网页访问量增加，Atlas 也只需要处理心跳和目录查询。
 
-校园应用也可以独立使用 [Login Core](https://crates.io/crates/xjtu-login-core) 访问学校已有的系统，无需部署自建服务集群。
+校园应用也可以独立使用 [Login Core 0.1.1](https://crates.io/crates/xjtu-login-core/0.1.1) 访问学校已有的系统，无需部署自建服务集群。
 
 ## 延伸阅读
 
@@ -63,4 +67,6 @@ flowchart LR
 - [校园数据服务清单](xjtu-login-core/README.md#组合查询清单) 和 [示例应用](demo/README.md) 面向校园应用开发者。
 - [Atlas](atlas/README.md)、[Hermes](hermes/README.md) 和 [Charon](charon/README.md) 分别介绍云端、校内节点和客户端的部署与运行。
 
-页首许可徽章适用于 `xjtu-login-core`。其他组件自身的许可见各自目录，依赖该库时仍须遵守其下游条款。
+## 许可范围
+
+[MIT-Except-Anthropic v1.1](LICENSE) 适用于本仓库各组件的原创代码和文档，包括 Atlas、Hermes、Charon 系列、Proto、Login Core 和 Demo。第三方材料保留原有许可，详见 [Login Core 第三方声明](xjtu-login-core/THIRD_PARTY_NOTICES)。既有发行包的许可请查阅该版本随附的许可证。
