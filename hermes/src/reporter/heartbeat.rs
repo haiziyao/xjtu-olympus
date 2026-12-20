@@ -1,9 +1,13 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
-use proto::{
-    DeregisterRequest, DeregisterResponse, HeartbeatRequest, HeartbeatResponse, LocalService,
+use anyhow::{Context, Result, anyhow, ensure};
+use proto::{DeregisterRequest, DeregisterResponse, HeartbeatRequest, HeartbeatResponse};
+use reqwest::{
+    StatusCode,
+    header::{HeaderMap, HeaderValue},
+    redirect::Policy,
 };
+use serde::{Serialize, de::DeserializeOwned};
 use tracing::{info, warn};
 
 use crate::config::HermesConfig;
@@ -18,8 +22,15 @@ pub struct HeartbeatReporter {
 
 impl HeartbeatReporter {
     pub fn new(config: HermesConfig) -> Result<Self> {
+        let mut secret = HeaderValue::from_str(config.atlas_secret.expose())
+            .context("构建 Atlas 鉴权请求头失败")?;
+        secret.set_sensitive(true);
+        let mut headers = HeaderMap::new();
+        headers.insert(proto::HEADER_ATLAS_SECRET, secret);
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
+            .default_headers(headers)
+            // 自定义鉴权头不能随重定向发送到其他地址。
+            .redirect(Policy::none())
             .build()
             .context("构建 Atlas HTTP 客户端失败")?;
         let checker = HealthChecker::new(Duration::from_millis(config.health_check_timeout_ms))?;
@@ -31,19 +42,39 @@ impl HeartbeatReporter {
         })
     }
 
+    async fn post<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+        timeout: Duration,
+    ) -> Result<T> {
+        let mut url = self.config.atlas_url.clone();
+        url.set_path(&format!("{}{path}", url.path().trim_end_matches('/')));
+        let resp = self
+            .client
+            .post(url)
+            .timeout(timeout)
+            .json(body)
+            .send()
+            .await
+            .map_err(atlas_request_error)?;
+        let status = resp.status();
+        ensure!(
+            status != StatusCode::UNAUTHORIZED,
+            "Atlas 鉴权失败 (HTTP 401)，请检查 atlas_secret"
+        );
+        ensure!(status.is_success(), "Atlas 请求失败 (HTTP {status})");
+        resp.json().await.map_err(atlas_request_error)
+    }
+
     /// 执行一次完整的 IP 探测 + 本地服务探活 + 心跳上报
-    pub async fn report_once(&self) -> Result<HeartbeatResponse> {
+    async fn report_once(&self) -> Result<()> {
         let campus_ip = detect_campus_ip(self.config.campus_interface.as_deref())?;
 
         let mut services = Vec::with_capacity(self.config.services.len());
         for svc in &self.config.services {
             let healthy = self.checker.check(svc).await;
-            services.push(LocalService {
-                service_name: svc.name.clone(),
-                protocol: svc.protocol,
-                port: svc.port,
-                healthy,
-            });
+            services.push(svc.local_service(healthy));
         }
 
         let timestamp = SystemTime::now()
@@ -54,25 +85,15 @@ impl HeartbeatReporter {
         let req = HeartbeatRequest {
             group: self.config.group.clone(),
             node_id: self.config.node_id.clone(),
-            campus_ip: campus_ip.to_string(),
+            campus_ip,
             services,
             timestamp,
         };
 
-        let url = format!("{}{}", self.config.atlas_url, proto::PATH_HEARTBEAT);
-        let resp = self
-            .client
-            .post(&url)
-            .header(proto::HEADER_ATLAS_SECRET, &self.config.atlas_secret)
-            .json(&req)
-            .send()
-            .await
-            .with_context(|| format!("发送心跳失败: {url}"))?
-            .error_for_status()
-            .with_context(|| format!("Atlas 拒绝了心跳请求: {url}"))?
-            .json::<HeartbeatResponse>()
-            .await
-            .context("解析心跳响应失败")?;
+        let resp: HeartbeatResponse = self
+            .post(proto::PATH_HEARTBEAT, &req, Duration::from_secs(5))
+            .await?;
+        ensure!(resp.ok, "Atlas 未确认心跳");
 
         let healthy_count = req.services.iter().filter(|s| s.healthy).count();
         info!(
@@ -85,37 +106,25 @@ impl HeartbeatReporter {
             "心跳上报成功"
         );
 
-        Ok(resp)
+        Ok(())
     }
 
     /// 退出前以 2 秒短超时主动向 Atlas 注销当前节点
-    pub async fn deregister(&self) -> Result<()> {
-        let url = format!("{}{}", self.config.atlas_url, proto::PATH_DEREGISTER);
+    async fn deregister(&self) -> Result<()> {
         let req = DeregisterRequest {
             group: self.config.group.clone(),
             node_id: self.config.node_id.clone(),
         };
 
-        let resp = self
-            .client
-            .post(&url)
-            .timeout(Duration::from_secs(2))
-            .header(proto::HEADER_ATLAS_SECRET, &self.config.atlas_secret)
-            .json(&req)
-            .send()
-            .await
-            .with_context(|| format!("发送注销请求失败: {url}"))?
-            .error_for_status()
-            .with_context(|| format!("Atlas 拒绝了注销请求: {url}"))?
-            .json::<DeregisterResponse>()
-            .await
-            .context("解析注销响应失败")?;
+        let resp: DeregisterResponse = self
+            .post(proto::PATH_DEREGISTER, &req, Duration::from_secs(2))
+            .await?;
 
         info!(
             group = %req.group,
             node_id = %req.node_id,
             removed = resp.ok,
-            "已向 Atlas 主动注销节点"
+            "Atlas 已处理注销请求"
         );
         Ok(())
     }
@@ -131,20 +140,39 @@ impl HeartbeatReporter {
 
         loop {
             tokio::select! {
-                _ = &mut shutdown => {
-                    info!("收到退出信号，准备向 Atlas 注销节点...");
-                    if let Err(err) = self.deregister().await {
-                        warn!(error = %err, "主动注销失败（节点将在 TTL 后自动摘除）");
-                    }
-                    break;
-                }
-                _ = ticker.tick() => {
-                    if let Err(err) = self.report_once().await {
+                biased;
+                _ = &mut shutdown => break,
+                // 同时监听退出信号，避免慢探活或心跳占用注销时间。
+                result = async {
+                    ticker.tick().await;
+                    self.report_once().await
+                } => {
+                    if let Err(err) = result {
                         warn!(error = %err, "本次心跳上报失败，将在下一周期重试");
+                        // 失败后等满一个周期，避免慢响应后立即补发。
+                        ticker.reset();
                     }
                 }
             }
         }
+
+        info!("收到退出信号，准备向 Atlas 注销节点...");
+        if let Err(err) = self.deregister().await {
+            warn!(error = %err, "主动注销失败（节点将在 TTL 后自动摘除）");
+        }
+    }
+}
+
+// reqwest 错误链可能含有完整 URL 或响应正文。
+fn atlas_request_error(err: reqwest::Error) -> anyhow::Error {
+    if err.is_timeout() {
+        anyhow!("Atlas 请求超时")
+    } else if err.is_connect() {
+        anyhow!("无法连接 Atlas")
+    } else if err.is_decode() {
+        anyhow!("解析 Atlas 响应失败")
+    } else {
+        anyhow!("Atlas 请求失败")
     }
 }
 

@@ -6,6 +6,10 @@ members = [
     "hermes",
     "xjtu-login-core",
     "demo",
+    "charon-core",
+    "charon-runtime",
+    "charon-desktop",
+    "charon-app",
     "charon",
 ]
 
@@ -22,15 +26,19 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 thiserror = "2"
+nutype = { version = "0.8", features = ["serde"] }
 zeroize = "1"
+cookie_store = { version = "0.22", default-features = false }
 
 # 登录与示例
 scraper = { version = "0.24", default-features = false }
+rpassword = "7"
+dotenvy = "0.15"
 http = "1"
 
 # atlas (v0.1)
 axum = "0.8"
-ipnet = "2"
+ipnet = { version = "2", features = ["serde"] }
 
 # hermes & charon (v0.1，纯 rustls 便于交叉编译)
 reqwest = { version = "0.12", default-features = false, features = ["json", "cookies", "rustls-tls"] }

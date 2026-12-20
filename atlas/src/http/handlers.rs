@@ -2,47 +2,39 @@ use std::net::SocketAddr;
 
 use axum::{
     Json,
-    extract::{ConnectInfo, Query, State},
+    extract::{ConnectInfo, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use proto::{
-    DeregisterRequest, DeregisterResponse, HeartbeatRequest, HeartbeatResponse, NodesResponse,
-    RouteResponse,
+    DeregisterRequest, DeregisterResponse, HeartbeatRequest, HeartbeatResponse, NodesQuery,
+    NodesResponse, RouteQuery, RouteResponse,
 };
-use serde::Deserialize;
 
 use crate::client_ip::extract_client_ip;
-use crate::http::AppState;
-
-#[derive(Deserialize)]
-pub struct RouteQuery {
-    pub service: String,
-    #[serde(default = "proto::default_group")]
-    pub group: String,
-}
-
-#[derive(Deserialize)]
-pub struct NodesQuery {
-    pub group: Option<String>,
-}
+use crate::error::ApiError;
+use crate::http::{
+    AppState,
+    extract::{ApiJson, ApiQuery},
+};
 
 /// 1. POST /api/v1/heartbeat（由中间件校验 X-XJTU-Atlas-Secret）
 pub async fn handle_heartbeat(
     State(state): State<AppState>,
-    Json(req): Json<HeartbeatRequest>,
-) -> Json<HeartbeatResponse> {
+    ApiJson(req): ApiJson<HeartbeatRequest>,
+) -> Result<Json<HeartbeatResponse>, ApiError> {
+    req.validate()?;
     state.registry.upsert_heartbeat(req).await;
-    Json(HeartbeatResponse {
+    Ok(Json(HeartbeatResponse {
         ok: true,
         ttl: state.ttl,
-    })
+    }))
 }
 
 /// 2. POST /api/v1/deregister（由中间件校验 X-XJTU-Atlas-Secret）
 pub async fn handle_deregister(
     State(state): State<AppState>,
-    Json(req): Json<DeregisterRequest>,
+    ApiJson(req): ApiJson<DeregisterRequest>,
 ) -> Json<DeregisterResponse> {
     let ok = state.registry.deregister(&(req.group, req.node_id)).await;
     Json(DeregisterResponse { ok })
@@ -53,7 +45,7 @@ pub async fn handle_route(
     State(state): State<AppState>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Query(query): Query<RouteQuery>,
+    ApiQuery(query): ApiQuery<RouteQuery>,
 ) -> Json<RouteResponse> {
     let client_ip = extract_client_ip(&headers, peer_addr, state.trust_proxy_headers);
     let request_advice = state.classifier.advice(client_ip);
@@ -64,7 +56,7 @@ pub async fn handle_route(
     Json(RouteResponse {
         group: query.group,
         service_name: query.service,
-        client_ip: client_ip.to_string(),
+        client_ip,
         request_advice,
         instances,
     })
@@ -75,19 +67,17 @@ pub async fn handle_nodes(
     State(state): State<AppState>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
-    Query(query): Query<NodesQuery>,
+    ApiQuery(query): ApiQuery<NodesQuery>,
 ) -> Response {
     let client_ip = extract_client_ip(&headers, peer_addr, state.trust_proxy_headers);
     let request_advice = state.classifier.advice(client_ip);
     let (revision, nodes) = state
         .registry
-        .list_nodes_with_revision(query.group.as_deref())
+        .list_nodes_with_revision(query.group.as_ref())
         .await;
 
-    let group_tag = query.group.as_deref().unwrap_or("*");
-    let etag = format!(
-        "\"rev-{revision}-{group_tag}-{request_advice:?}-{client_ip}\""
-    );
+    let group_tag = query.group.as_deref().map_or("*", String::as_str);
+    let etag = format!("\"rev-{revision}-{group_tag}-{request_advice:?}-{client_ip}\"");
     if headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
@@ -102,7 +92,7 @@ pub async fn handle_nodes(
 
     let payload = NodesResponse {
         revision,
-        client_ip: client_ip.to_string(),
+        client_ip: Some(client_ip),
         request_advice,
         ttl: state.ttl,
         nodes,

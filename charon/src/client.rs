@@ -47,7 +47,10 @@ impl CharonClient {
         let atlas_url = Arc::new(RwLock::new(
             config.atlas_url.trim().trim_end_matches('/').to_string(),
         ));
-        let atlas_secret = Arc::new(RwLock::new(config.atlas_secret.trim().to_string()));
+        let atlas_secret = Arc::new(RwLock::new(match config.atlas_secret.trim() {
+            "" => proto::default_atlas_header(),
+            value => value.to_owned(),
+        }));
         Ok(Self {
             config,
             atlas_url,
@@ -78,7 +81,10 @@ impl CharonClient {
 
     /// 运行时热更新 Atlas 内部识别请求头值（`X-XJTU-Atlas-Secret`）
     pub async fn set_atlas_secret(&self, secret: &str) {
-        *self.atlas_secret.write().await = secret.trim().to_string();
+        *self.atlas_secret.write().await = match secret.trim() {
+            "" => proto::default_atlas_header(),
+            value => value.to_owned(),
+        };
         self.cache.invalidate_all().await;
     }
 
@@ -214,7 +220,7 @@ impl CharonClient {
 
         if http_instances.is_empty() {
             return Err(CharonError::NoHealthyInstances {
-                group: route.group,
+                group: route.group.into_inner(),
                 service: service_name.to_string(),
             });
         }
@@ -236,7 +242,7 @@ impl CharonClient {
                     &target,
                     &req,
                     self.config.direct_timeout,
-                    Some(inst.node_id.clone()),
+                    Some(inst.node_id.to_string()),
                 )
                 .await
                 {
@@ -264,7 +270,7 @@ impl CharonClient {
             &target,
             &req,
             self.config.webvpn_timeout,
-            Some(primary.node_id.clone()),
+            Some(primary.node_id.to_string()),
         )
         .await
     }
@@ -334,7 +340,7 @@ impl CharonClient {
                 &target,
                 &req,
                 self.config.direct_timeout,
-                Some(instance.node_id.clone()),
+                Some(instance.node_id.to_string()),
             )
             .await
             {
@@ -359,7 +365,7 @@ impl CharonClient {
             &target,
             &req,
             self.config.webvpn_timeout,
-            Some(instance.node_id.clone()),
+            Some(instance.node_id.to_string()),
         )
         .await
     }
@@ -453,15 +459,15 @@ mod tests {
                     (RequestAdvice::Direct, svc_port)
                 };
                 Json(RouteResponse {
-                    group: "test".into(),
-                    service_name: service,
-                    client_ip: "202.117.1.1".into(),
+                    group: "test".parse().unwrap(),
+                    service_name: service.parse().unwrap(),
+                    client_ip: "202.117.1.1".parse().unwrap(),
                     request_advice: advice,
                     instances: vec![ServiceInstance {
-                        node_id: "orangepi-1".into(),
+                        node_id: "orangepi-1".parse().unwrap(),
                         protocol: Protocol::Http,
-                        host: "127.0.0.1".into(),
-                        port,
+                        host: "127.0.0.1".parse().unwrap(),
+                        port: proto::ServicePort::try_new(port).unwrap(),
                     }],
                 })
             }),

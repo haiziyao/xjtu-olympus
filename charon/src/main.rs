@@ -84,9 +84,12 @@ enum Command {
         /// 本地 Host 摆渡 HTTP 监听地址（默认 127.0.0.1:8080；启用 --manage-channel 时可传 127.0.0.1:0）
         #[arg(short, long, default_value_t = format!("127.0.0.1:{DEFAULT_HTTP_PORT}"))]
         listen: String,
-        /// 自动托管系统校园通道（Split DNS + 代理绕过 + 免端口 80 桥，退出时自动清理；需 root/管理员权限）
+        /// 自动托管系统校园通道（Split DNS + 本地证书信任 + 80/443 端口桥，退出时自动清理；需 root/管理员权限）
         #[arg(long)]
         manage_channel: bool,
+        /// 明确允许为私有域名添加系统代理绕过项（macOS、Windows）。默认不改。
+        #[arg(long, requires = "manage_channel")]
+        manage_bypass: bool,
     },
     /// 生成默认配置文件 charon.toml（Unix 自动 chmod 600）
     InitConfig {
@@ -145,6 +148,8 @@ enum ServiceAction {
 
 #[derive(Subcommand, Debug)]
 enum DnsAction {
+    /// 只读检查系统接入风险，不改配置、不提权、不发起网络请求
+    Preflight,
     /// 查看当前系统 Split DNS 状态
     Status,
     /// 安装仅接管私有后缀的局部 Split DNS 规则
@@ -257,6 +262,22 @@ async fn async_main() -> Result<()> {
                 file_cfg.dns_zone.clone()
             }
         });
+    if matches!(
+        cli.command,
+        Command::Dns {
+            action: DnsAction::Preflight
+        }
+    ) {
+        let report = charon::preflight::inspect(&zone)?;
+        println!("检查域名 {zone} 及其子域名");
+        for issue in &report.findings {
+            println!("[{:?}] {}  {}", issue.severity, issue.code, issue.message);
+        }
+        println!("未验证 TUN、浏览器自定义 DNS、端口占用及端到端连通性。");
+        report.ensure_allowed()?;
+        println!("已检查项未发现阻断问题。系统代理绕过默认关闭。");
+        return Ok(());
+    }
     let username = cli
         .username
         .clone()
@@ -318,7 +339,14 @@ WantedBy=multi-user.target"#
             }
         },
         Command::Dns { action } => match action {
+            DnsAction::Preflight => unreachable!("preflight runs before client initialization"),
             DnsAction::Status => {
+                if let Some(record) = platform::state::load_state() {
+                    println!(
+                        "record:     {} {:?} (pid {})",
+                        record.zone, record.phase, record.owner_pid
+                    );
+                }
                 let st = platform::split_dns_status(&cfg.dns.zone)?;
                 println!("backend:   {}", st.backend);
                 println!("zone:      {}", st.zone);
@@ -335,14 +363,28 @@ WantedBy=multi-user.target"#
             }
             DnsAction::Cleanup => {
                 platform::cleanup_split_dns(&cfg.dns.zone, false)?;
-                println!("已清理 Charon 托管的局部 Split DNS：*.{}", cfg.dns.zone);
+                println!("已完成本地接入记录清理检查：*.{}", cfg.dns.zone);
             }
         },
         Command::Daemon {
             dns_port,
             listen,
             manage_channel,
+            manage_bypass,
         } => {
+            if dns_port != 0
+                && let Some(record) = platform::state::load_state()
+                && record.listen_port == dns_port
+                && record.zone != cfg.dns.zone
+            {
+                anyhow::bail!("该 DNS 端口已有其他域名的接入记录，请使用 --dns-port 0 分配临时端口");
+            }
+            if manage_channel {
+                // 先报告阻断项，再进行学校登录、创建证书或启动本地任务。
+                charon::preflight::inspect(&cfg.dns.zone)?.ensure_allowed()?;
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                anyhow::ensure!(!manage_bypass, "当前平台不支持系统代理绕过设置");
+            }
             // 若配置了西交账号密码且未显式传入 Cookie，自动完成 WebVPN 登录并启动会话保活
             if cookie.is_none() && !username.trim().is_empty() && !password.is_empty() {
                 match client.login_webvpn(&username, &password).await {
@@ -456,7 +498,7 @@ WantedBy=multi-user.target"#
 
                 let https_port = tls_setup.as_ref().map(|(p, _)| *p);
                 let ca_cert_path = tls_setup.as_ref().map(|(_, p)| p.as_path());
-                platform::enable_campus_channel(
+                platform::enable_campus_channel_with_options(
                     &cfg.dns.zone,
                     Ipv4Addr::LOCALHOST,
                     actual_dns_port,
@@ -465,13 +507,11 @@ WantedBy=multi-user.target"#
                     https_port,
                     ca_cert_path,
                     &exe,
-                    false,
+                    platform::ChannelOptions {
+                        allow_gui_prompt: false,
+                        manage_bypass,
+                    },
                 )?;
-                platform::spawn_proxy_bypass_guard(
-                    cfg.dns.zone.clone(),
-                    ferry_ip,
-                    shutdown_rx.clone(),
-                );
                 let mut ready = false;
                 for _ in 0..8 {
                     if !ready

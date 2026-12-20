@@ -1,0 +1,23 @@
+[package]
+name = "charon-app"
+version = "0.1.0"
+edition = "2024"
+license-file = "LICENSE"
+publish = false
+
+[dependencies]
+toml.workspace = true
+tempfile = "3"
+charon-runtime = { path = "../charon-runtime" }
+tauri = {version="2.12.4",features= ["tray-icon", "custom-protocol"] }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+chrono = "0.4"
+
+[build-dependencies]
+tauri-build = { version = "2.7", features = [] }
+
+[target.'cfg(windows)'.dependencies]
+windows = {version = "0.62", features = ["Win32_UI_Shell"] }

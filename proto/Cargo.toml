@@ -6,6 +6,5 @@ license-file = "LICENSE"
 
 [dependencies]
 serde.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true
+thiserror.workspace = true
+nutype.workspace = true

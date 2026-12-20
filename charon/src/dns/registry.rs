@@ -49,7 +49,7 @@ pub struct CatalogSnapshot {
 #[derive(Debug, Clone)]
 struct RegistryState {
     ferry_ip: Ipv4Addr,
-    route_nonstandard_http_via_ferry: bool,
+    proxy_web_services: bool,
     snapshot: Option<CatalogSnapshot>,
     /// label -> NodeSummary
     nodes_by_label: HashMap<String, NodeSummary>,
@@ -73,7 +73,7 @@ impl DynamicDnsRegistry {
             stale_grace,
             inner: Arc::new(RwLock::new(RegistryState {
                 ferry_ip,
-                route_nonstandard_http_via_ferry: false,
+                proxy_web_services: false,
                 snapshot: None,
                 nodes_by_label: HashMap::new(),
                 services_by_label: HashMap::new(),
@@ -85,11 +85,11 @@ impl DynamicDnsRegistry {
         &self.zone
     }
 
-    /// 切换本地摆渡回环地址与是否对非 80 端口 HTTP 服务启用本地免端口转发
-    pub async fn set_ferry_mode(&self, ferry_ip: Ipv4Addr, route_nonstandard_http_via_ferry: bool) {
+    /// 启用后，所有 HTTP(S) 服务域名共享本地入口。节点和非 Web 服务保留原解析策略。
+    pub async fn set_ferry_mode(&self, ferry_ip: Ipv4Addr, proxy_web_services: bool) {
         let mut guard = self.inner.write().await;
         guard.ferry_ip = ferry_ip;
-        guard.route_nonstandard_http_via_ferry = route_nonstandard_http_via_ferry;
+        guard.proxy_web_services = proxy_web_services;
     }
 
     /// 原子更新来自 Atlas `/api/v1/nodes` 的最新节点与服务快照
@@ -113,11 +113,11 @@ impl DynamicDnsRegistry {
                 }
                 let entry = services_by_label
                     .entry(svc_label)
-                    .or_insert_with(|| (svc.service_name.clone(), Vec::new()));
+                    .or_insert_with(|| (svc.service_name.to_string(), Vec::new()));
                 entry.1.push(ServiceInstance {
                     node_id: node.node_id.clone(),
                     protocol: svc.protocol,
-                    host: node.campus_ip.clone(),
+                    host: node.campus_ip,
                     port: svc.port,
                 });
             }
@@ -130,7 +130,7 @@ impl DynamicDnsRegistry {
         let snapshot = CatalogSnapshot {
             group: group.to_string(),
             revision: resp.revision,
-            client_ip: resp.client_ip,
+            client_ip: resp.client_ip.map(|ip| ip.to_string()).unwrap_or_default(),
             request_advice: resp.request_advice,
             nodes: resp.nodes,
             updated_at: Instant::now(),
@@ -222,7 +222,7 @@ impl DynamicDnsRegistry {
         let Some(node) = state.nodes_by_label.get(node_label) else {
             return DnsLookup::NotFound;
         };
-        let Ok(campus_ip) = node.campus_ip.parse::<Ipv4Addr>() else {
+        let std::net::IpAddr::V4(campus_ip) = node.campus_ip else {
             return DnsLookup::NotFound;
         };
         let ip = if use_direct {
@@ -235,12 +235,15 @@ impl DynamicDnsRegistry {
             .services
             .iter()
             .filter(|s| s.healthy)
-            .map(|s| (s.port, format!("{node_label}.{}", self.zone)))
+            .map(|s| (s.port.into_inner(), format!("{node_label}.{}", self.zone)))
             .collect();
 
         DnsLookup::Resolved {
             ips: vec![ip],
-            txt: format!("kind=node;node={};campus_ip={};mode={mode}", node.node_id, campus_ip),
+            txt: format!(
+                "kind=node;node={};campus_ip={};mode={mode}",
+                node.node_id, campus_ip
+            ),
             srvs,
         }
     }
@@ -258,39 +261,40 @@ impl DynamicDnsRegistry {
             return DnsLookup::NotFound;
         }
 
-        // 若启用了免端口 80 转发桥且服务是跑在非 80 端口上的 HTTP 站点（如 welcome:18081），
-        // 即使在校内也先过本地 Layer 2 透明转发再直连 10.x.x.x:18081，保证浏览器 http://<svc>.hub.xjtu.cn 免端口可用
-        let needs_port_rewrite = state.route_nonstandard_http_via_ferry
-            && instances
-                .iter()
-                .all(|inst| inst.protocol == Protocol::Http && inst.port != 80);
-
-        let ips: Vec<Ipv4Addr> = if use_direct && !needs_port_rewrite {
+        // 浏览器连接本地入口，访问上游时才由路由层选择实例和通道。
+        // 即使上游恰好监听 80/443，也不能让浏览器绕过 Host 路由。
+        let via_ferry = !use_direct
+            || (state.proxy_web_services
+                && instances
+                    .iter()
+                    .any(|inst| matches!(inst.protocol, Protocol::Http | Protocol::Https)));
+        let ips = if via_ferry {
+            vec![state.ferry_ip]
+        } else {
             let mut list = Vec::new();
             for inst in instances {
-                if let Ok(ip) = inst.host.parse::<Ipv4Addr>()
+                if let std::net::IpAddr::V4(ip) = inst.host
                     && !list.contains(&ip)
                 {
                     list.push(ip);
                 }
             }
             list
-        } else {
-            vec![state.ferry_ip]
         };
 
         if ips.is_empty() {
             return DnsLookup::NotFound;
         }
 
-        let mode = if use_direct && !needs_port_rewrite {
-            "direct"
-        } else {
-            "ferry"
-        };
+        let mode = if via_ferry { "ferry" } else { "direct" };
         let srvs = instances
             .iter()
-            .map(|inst| (inst.port, format!("{}.{}", sanitize_label(&inst.node_id), self.zone)))
+            .map(|inst| {
+                (
+                    inst.port.into_inner(),
+                    format!("{}.{}", sanitize_label(&inst.node_id), self.zone),
+                )
+            })
             .collect();
 
         DnsLookup::Resolved {
@@ -301,6 +305,11 @@ impl DynamicDnsRegistry {
             ),
             srvs,
         }
+    }
+
+    pub(crate) fn contains_host(&self, host: &str) -> bool {
+        let host = normalize_fqdn(host);
+        host == self.zone || strip_zone_suffix(&host, &self.zone).is_some()
     }
 
     /// Layer 2：根据 HTTP 请求的 Host 头反查路由目标（供 Host 透明摆渡代理使用）
@@ -358,17 +367,17 @@ impl DynamicDnsRegistry {
         // 否则优先选 welcome 门户页，再选 community-api，再选首个 HTTP/HTTPS 服务
         let chosen = requested_port
             .filter(|&p| p != 80)
-            .and_then(|p| http_svcs.iter().find(|s| s.port == p).copied())
+            .and_then(|p| http_svcs.iter().find(|s| s.port.into_inner() == p).copied())
             .or_else(|| {
                 http_svcs
                     .iter()
-                    .find(|s| s.service_name == "welcome")
+                    .find(|s| s.service_name.as_str() == "welcome")
                     .copied()
             })
             .or_else(|| {
                 http_svcs
                     .iter()
-                    .find(|s| s.service_name == "community-api")
+                    .find(|s| s.service_name.as_str() == "community-api")
                     .copied()
             })
             .or_else(|| {
@@ -380,11 +389,11 @@ impl DynamicDnsRegistry {
             .or_else(|| http_svcs.first().copied())?;
 
         Some(HostTarget::Node {
-            node_id: node.node_id.clone(),
+            node_id: node.node_id.to_string(),
             instance: ServiceInstance {
                 node_id: node.node_id.clone(),
                 protocol: chosen.protocol,
-                host: node.campus_ip.clone(),
+                host: node.campus_ip,
                 port: chosen.port,
             },
         })
@@ -424,24 +433,24 @@ mod tests {
     fn sample_nodes(advice: RequestAdvice) -> NodesResponse {
         NodesResponse {
             revision: 2,
-            client_ip: "114.219.141.2".into(),
+            client_ip: Some("114.219.141.2".parse().unwrap()),
             request_advice: advice,
             ttl: 45,
             nodes: vec![NodeSummary {
-                group: "prod".into(),
-                node_id: "orangepi-1".into(),
-                campus_ip: "10.69.254.9".into(),
+                group: "prod".parse().unwrap(),
+                node_id: "orangepi-1".parse().unwrap(),
+                campus_ip: "10.69.254.9".parse().unwrap(),
                 services: vec![
                     LocalService {
-                        service_name: "community-api".into(),
+                        service_name: "community-api".parse().unwrap(),
                         protocol: Protocol::Http,
-                        port: 8080,
+                        port: proto::ServicePort::try_new(8080).unwrap(),
                         healthy: true,
                     },
                     LocalService {
-                        service_name: "mysql".into(),
+                        service_name: "mysql".parse().unwrap(),
                         protocol: Protocol::Tcp,
-                        port: 3306,
+                        port: proto::ServicePort::try_new(3306).unwrap(),
                         healthy: true,
                     },
                 ],
@@ -451,12 +460,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn expired_catalog_stops_dns_and_host_routing_together() {
+        let reg = DynamicDnsRegistry::new("lab.test", Ipv4Addr::LOCALHOST, Duration::from_secs(60));
+        reg.set_ferry_mode(Ipv4Addr::LOCALHOST, true).await;
+        reg.update_from_nodes("prod", sample_nodes(RequestAdvice::Direct))
+            .await;
+        reg.inner
+            .write()
+            .await
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .updated_at -= Duration::from_secs(61);
+        let host = "community-api.lab.test";
+        assert_eq!(reg.lookup_dns(host, false).await, DnsLookup::NotFound);
+        assert_eq!(reg.resolve_host(host, None).await, None);
+        reg.touch_freshness().await;
+        assert!(matches!(
+            reg.lookup_dns(host, false).await,
+            DnsLookup::Resolved { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn web_services_share_one_address_independent_of_port_and_route() {
+        let reg = DynamicDnsRegistry::new("lab.test", Ipv4Addr::LOCALHOST, Duration::from_secs(60));
+        let entry = Ipv4Addr::new(127, 0, 254, 1);
+        reg.set_ferry_mode(entry, true).await;
+        let mut catalog = sample_nodes(RequestAdvice::Direct);
+        for (name, protocol, port) in [
+            ("web", Protocol::Http, 80),
+            ("secure", Protocol::Https, 443),
+            ("custom", Protocol::Https, 8443),
+        ] {
+            catalog.nodes[0].services.push(LocalService {
+                service_name: name.parse().unwrap(),
+                protocol,
+                port: proto::ServicePort::try_new(port).unwrap(),
+                healthy: true,
+            });
+        }
+        for advice in [RequestAdvice::Direct, RequestAdvice::Proxy] {
+            catalog.request_advice = advice;
+            reg.update_from_nodes("prod", catalog.clone()).await;
+            for name in ["web", "secure", "custom", "community-api"] {
+                let fqdn = format!("{name}.LAB.test.");
+                for cooled in [true, false] {
+                    assert!(matches!(reg.lookup_dns(&fqdn, cooled).await,
+                        DnsLookup::Resolved { ips, .. } if ips == [entry]));
+                }
+                assert_eq!(
+                    reg.resolve_host(&fqdn, None).await,
+                    Some(HostTarget::Service {
+                        service_name: name.into()
+                    })
+                );
+            }
+        }
+        catalog.request_advice = RequestAdvice::Direct;
+        reg.update_from_nodes("prod", catalog).await;
+        let campus = Ipv4Addr::new(10, 69, 254, 9);
+        assert!(matches!(reg.lookup_dns("mysql.lab.test", false).await,
+            DnsLookup::Resolved { ips, .. } if ips == [campus]));
+        reg.set_ferry_mode(entry, false).await;
+        assert!(matches!(reg.lookup_dns("secure.lab.test", false).await,
+            DnsLookup::Resolved { ips, .. } if ips == [campus]));
+    }
+
+    #[tokio::test]
     async fn resolves_node_and_service_in_campus_and_off_campus() {
-        let reg = DynamicDnsRegistry::new(
-            "hub.xjtu.cn",
-            Ipv4Addr::LOCALHOST,
-            Duration::from_secs(180),
-        );
+        let reg =
+            DynamicDnsRegistry::new("hub.xjtu.cn", Ipv4Addr::LOCALHOST, Duration::from_secs(180));
 
         // 校内模式：返回真实校园网 IP 10.69.254.9
         reg.update_from_nodes("prod", sample_nodes(RequestAdvice::Direct))
@@ -492,7 +566,7 @@ mod tests {
         assert_eq!(
             reg.resolve_host("community-api.hub.xjtu.cn", None).await,
             Some(HostTarget::Service {
-                service_name: "community-api".into()
+                service_name: "community-api".parse().unwrap()
             })
         );
         assert_eq!(

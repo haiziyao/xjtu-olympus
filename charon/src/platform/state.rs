@@ -13,6 +13,17 @@ pub enum ConfigPhase {
     Cleaning,
 }
 
+/// 旧版只保存服务名，无法据此推断哪些规则属于 Charon。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum BypassChange {
+    Added {
+        service: String,
+        entries: Vec<String>,
+    },
+    Legacy(String),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DnsPlatformState {
     pub schema_version: u32,
@@ -23,7 +34,7 @@ pub struct DnsPlatformState {
     pub listen_port: u16,
     pub phase: ConfigPhase,
     #[serde(default)]
-    pub bypass_services: Vec<String>,
+    pub bypass_services: Vec<BypassChange>,
     #[serde(default)]
     pub port80_bridge: bool,
     #[serde(default)]

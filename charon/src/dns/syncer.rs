@@ -82,3 +82,81 @@ impl AtlasSyncer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::CharonConfig, dns::DnsLookup};
+    use axum::{
+        Json, Router,
+        extract::Query,
+        http::{HeaderMap, StatusCode, header},
+        response::IntoResponse,
+        routing::get,
+    };
+    use serde_json::json;
+    use std::net::Ipv4Addr;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn atlas_snapshot_drives_dns_and_revalidates_with_etag() {
+        const TAG: &str = "\"rev-7\"";
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let atlas = Router::new().route(
+            proto::PATH_NODES,
+            get(move |Query(query): Query<proto::NodesQuery>, headers: HeaderMap| {
+                let tx = tx.clone();
+                async move {
+                    assert_eq!(query.group.unwrap().as_str(), "lab");
+                    assert_eq!(headers[proto::HEADER_ATLAS_SECRET], "fixture");
+                    let tag = headers.get(header::IF_NONE_MATCH);
+                    tx.send(tag.is_some()).unwrap();
+                    if let Some(tag) = tag {
+                        assert_eq!(tag, TAG);
+                        return StatusCode::NOT_MODIFIED.into_response();
+                    }
+                    let snapshot = json!({
+                        "revision": 7, "request_advice": "direct", "ttl": 45,
+                        "nodes": [{
+                            "group": "lab", "node_id": "node-1", "campus_ip": "192.0.2.5",
+                            "last_seen_secs_ago": 0,
+                            "services": [
+                                {"service_name":"portal","protocol":"http","port":8080,"healthy":true},
+                                {"service_name":"offline","protocol":"http","port":8081,"healthy":false}
+                            ]
+                        }]
+                    });
+                    ([(header::ETAG, TAG)], Json(snapshot)).into_response()
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = CharonConfig::default()
+            .with_atlas_url(format!("http://{}", listener.local_addr().unwrap()))
+            .with_group("lab")
+            .with_atlas_secret("fixture");
+        let server = tokio::spawn(async move { axum::serve(listener, atlas).await.unwrap() });
+        let registry =
+            DynamicDnsRegistry::new("lab.test", Ipv4Addr::LOCALHOST, Duration::from_secs(60));
+        let syncer = AtlasSyncer::new(
+            CharonClient::new(cfg).unwrap(),
+            registry.clone(),
+            Duration::from_secs(10),
+        );
+        for (force, conditional) in [(false, false), (false, true), (true, false)] {
+            assert!(syncer.sync_once(force).await);
+            assert_eq!(rx.try_recv().unwrap(), conditional);
+            assert_eq!(registry.snapshot().await.unwrap().revision, 7);
+            assert!(matches!(
+                registry.lookup_dns("portal.lab.test", false).await,
+                DnsLookup::Resolved { ips, srvs, .. }
+                    if ips == [Ipv4Addr::new(192,0,2,5)] && srvs == [(8080, "node-1.lab.test".into())]
+            ));
+            assert_eq!(
+                registry.lookup_dns("offline.lab.test", false).await,
+                DnsLookup::NotFound
+            );
+        }
+        server.abort();
+    }
+}

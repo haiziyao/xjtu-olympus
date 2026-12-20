@@ -112,6 +112,15 @@ async fn handle_ferry_request(State(state): State<FerryState>, req: Request) -> 
         };
     }
 
+    // 浏览器可能仍缓存已下线服务的回环地址，不能把资源路径误当成另一个服务。
+    if state
+        .registry
+        .as_ref()
+        .is_some_and(|reg| reg.contains_host(&host_name))
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
     // 2. 兜底路径前缀模式：http://127.0.0.1:8080/<service>/<rest>
     let uri_path = req.uri().path().trim_start_matches('/').to_string();
     let Some((service, rest)) = uri_path
@@ -319,7 +328,7 @@ async fn render_apex_portal(
                         continue;
                     }
                     let svc_host = format!("{}.{zone}{port_suffix}", s.service_name);
-                    let path = if s.service_name == "community-api" {
+                    let path = if s.service_name.as_str() == "community-api" {
                         "/health"
                     } else {
                         "/"

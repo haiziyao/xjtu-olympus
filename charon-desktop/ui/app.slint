@@ -1,0 +1,235 @@
+import { LoginField } from "login.slint";
+export { LoginWindow } from "login.slint";
+import { Row, Requests } from "requests.slint";
+export { Row }
+
+component NavItem inherits Rectangle {
+    in property <image> symbol;
+    in property <string> label;
+    in property <bool> current;
+    callback clicked();
+    height: 49px; border-radius: 8px;
+    background: current ? #dfebff : hit.has-hover ? #e9eef7 : transparent;
+    Image { x: 17px; y: 13px; width: 23px; height: 23px; source: root.symbol; colorize: root.current ? #1364f9 : #202942; }
+    Text { x: 55px; height: parent.height; vertical-alignment: center; text: root.label; font-size: 17px; font-weight: root.current ? 600 : 500; color: root.current ? #1563f4 : #1e2840; }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Action inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> danger;
+    callback clicked();
+    height: 39px; width: 122px; border-radius: 7px;
+    border-color: primary ? #2477ff : #d4dce9; border-width: 1px;
+    background: primary ? (hit.has-hover ? #135adc : #2477ff) : (hit.has-hover ? #eef4ff : #fff);
+    Text { text:root.label; font-size:15px; font-weight: 550; color:root.primary ? #fff : root.danger ? #cf3547 : #17213a; horizontal-alignment:center;vertical-alignment:center;}
+    hit:=TouchArea {mouse-cursor:pointer; clicked=>{root.clicked();}}
+}
+
+component InfoLine inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    height: 60px;
+    Text { x:0px; text: root.label; width:150px; height:parent.height; vertical-alignment:center; font-size:16px; color:#586580; }
+    Text { x: 157px; width: parent.width - 164px; height: parent.height; text: root.value; color:#14213b; font-size:16px; vertical-alignment:center; overflow:elide; }
+    Rectangle { y:parent.height - 1px; height:1px; background:#e8edf5; }
+}
+
+component SettingToggle inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked;
+    in property <bool> enabled;
+    callback toggled();
+    height:54px;
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { if root.enabled { root.toggled(); } }
+    forward-focus: keys;
+    Text {
+        x:0px; width:150px; height:parent.height;
+        text:root.label; vertical-alignment:center; font-size:16px; color:#586580;
+    }
+    track := Rectangle {
+        x:157px; y:(parent.height - self.height)/2;
+        width:44px; height:25px; border-radius:13px;
+        opacity:root.enabled ? 1 : 0.5;
+        background:root.checked ? (hit.has-hover ? #135adc : #2477ff) : (hit.has-hover ? #9daac1 : #b9c4d6);
+        border-width:keys.has-focus ? 2px : 0px;
+        border-color:#1257c7;
+        Rectangle {
+            x:root.checked ? 22px : 3px; y:3px; width:19px; height:19px; border-radius:10px;
+            background:white;
+            animate x { duration:120ms; easing:ease-in-out; }
+        }
+    }
+    keys := FocusScope {
+        enabled:root.enabled;
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                if root.enabled { root.toggled(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        x:track.x - 6px; width:track.width + 12px; height:parent.height;
+        enabled:root.enabled; mouse-cursor:pointer;
+        clicked => { if root.enabled { root.toggled(); } }
+    }
+    Rectangle { y:parent.height - 1px; height:1px; background:#e8edf5; }
+}
+
+export component Dashboard inherits Window {
+    title: "Charon";
+    icon: @image-url("day.png");
+    preferred-width: 1250px; preferred-height: 625px; min-width: 1060px; min-height: 550px;
+    background: white;
+    in-out property <int> page: 1;
+    in property <[Row]> rows;
+    in-out property <int> selected: 0;
+    in property <string> status: "已登录";
+    in property <string> notice;
+    in property <string> folder;
+    in property <string> system;
+    in property <string> atlas-address;
+    in property <bool> autostart;
+    in property <bool> auto-login;
+    in property <bool> remembered;
+    in-out property <bool> pending-auto;
+    in-out property <string> saved-name;
+    in-out property <string> saved-password;
+    callback save-credentials();
+    in property <bool> saving-settings;
+    in property <string> summary;
+    in property <string> channels;
+    in property <bool> busy;
+    in property <bool> preview;
+    in-out property <bool> auto-refresh: true;
+    private property <bool> confirming: false;
+    callback filter(string,string);
+    callback copy(int);
+    callback probe();
+    callback export-logs();
+    callback clear-logs();
+    callback reveal();
+    callback logout();
+    callback toggle-autostart();
+    callback toggle-auto-login();
+    callback minimize();
+    side := Rectangle {
+        x: 0px; y: 0px; height: root.height;
+        width: 204px; background:#f3f6fb;
+        Rectangle { x:parent.width - 1px; width:1px; background:#dae1ee; }
+        Image { x:20px; y:18px; width:49px;height:49px; source:@image-url("day.png"); }
+        Text {x:77px;y:26px;height:31px;text:"Charon";font-size:24px;font-weight:700;color:#111a32;vertical-alignment:center;}
+        VerticalLayout {
+            x:12px; width:parent.width - 24px;y:92px; spacing:6px; height:214px;
+            NavItem { symbol:@image-url("nav-home.svg"); label:"概览"; current:root.page==0; clicked=>{root.page=0;} }
+            NavItem { symbol:@image-url("nav-list.svg"); label:"请求日志"; current:root.page==1; clicked=>{root.page=1;} }
+            NavItem { symbol:@image-url("nav-file.svg"); label:"日志管理"; current:root.page==2; clicked=>{root.page=2;} }
+            NavItem { symbol:@image-url("nav-settings.svg"); label:"设置"; current:root.page==3; clicked=>{root.page=3;} }
+        }
+        Rectangle {x:18px; y:parent.height - 42px; width:11px; height:11px; border-radius:6px; background:root.preview ? #f6ad2a : root.busy ? #287cff : #1ea968;}
+        Text { x:37px; y:parent.height - 48px; width:81px; height:22px; vertical-alignment:center; font-size:15px; color:#263450; text:root.status; overflow:elide; }
+        Action { x:121px; y:parent.height - 53px; width:69px; height:32px; label:"最小化"; clicked=>{root.minimize();} }
+    }
+    changed page => {root.confirming=false; root.saved-password=""; root.pending-auto=false;}
+    Rectangle {
+        x:side.width; width:root.width - side.width;
+        Requests {
+            visible:root.page==1;
+            rows:root.rows;
+            selected <=> root.selected;
+            filter(term,channel)=>{root.filter(term,channel);}
+            copy(i)=>{root.copy(i);}
+        }
+        if root.page!=1: Rectangle {
+            x:36px; width:parent.width - 72px;
+            Text {x:0px; y:29px;font-size:29px;font-weight:700;color:#101b34;text:root.page==0 ? "概览" : root.page==2 ? "日志管理" : "设置";}
+            if root.page==0: VerticalLayout {
+                y:90px; x:0px; width:parent.width; height:self.preferred-height;
+                InfoLine { label:"当前状态";value:root.status; }
+                InfoLine { label:"最近请求";value:root.summary; }
+                InfoLine { label:"访问通道";value:root.channels; }
+                InfoLine { label:"服务发现";value:"Atlas  ·  hub.xjtu.cn"; }
+                InfoLine { label:"系统接入";value:"由独立运行的 Charon 服务管理"; }
+                Rectangle {height:24px;}
+                HorizontalLayout {
+                    spacing:12px;
+                    Action {label:root.busy ? "检测中…" : "检测服务";primary:true;clicked=>{if !root.busy {root.probe();}}}
+                    Action {label:"查看请求";clicked=>{root.page=1;}}
+                    Rectangle {}
+                }
+            }
+            if root.page==2: VerticalLayout {
+                y:90px; x:0px; width:parent.width; height:self.preferred-height;
+                InfoLine {label:"日志概览";value:root.summary;}
+                InfoLine {label:"保存位置";value:root.folder;}
+                InfoLine {label:"保留策略";value:"最近 2,000 条  ·  每个文件 4 MiB  ·  3 份备份";}
+                InfoLine {label:"隐私保护";value:"不记录密码、Cookie、查询参数和请求正文";}
+                Rectangle {height:24px;}
+                HorizontalLayout {
+                    spacing:12px;
+                    Action {label:"导出 JSONL";primary:true;clicked=>{root.export-logs();}}
+                    Action {label:"打开目录";clicked=>{root.reveal();}}
+                    Action {label:root.confirming ? "确认清空" : "清空日志";danger:true;clicked=>{if root.confirming {root.confirming=false;root.clear-logs();} else {root.confirming=true;}}}
+                    if root.confirming: Action {label:"取消";clicked=>{root.confirming=false;}}
+                    Rectangle {}
+                }
+                if root.confirming: Text {height:54px;vertical-alignment:center;color:#b33a45;font-size:15px;text:"将删除本机请求日志和轮转备份，已导出的文件会保留。";}
+            }
+            if root.page==3: VerticalLayout {
+                y:90px; x:0px; width:parent.width; height:self.preferred-height;
+                InfoLine {height:54px; label:"当前平台";value:root.system;}
+                InfoLine {height:54px; label:"Atlas 地址";value:root.atlas-address;}
+                InfoLine {height:54px; label:"账号会话";value:root.preview ? "演示模式" : "校园账号已登录  ·  退出后释放本次会话";}
+                SettingToggle {
+                    label:"开机自启动"; checked:root.autostart;
+                    enabled:!root.preview && !root.saving-settings;
+                    toggled=>{root.toggle-autostart();}
+                }
+                SettingToggle {
+                    label:"自动登录"; checked:root.auto-login || root.pending-auto;
+                    enabled:!root.preview && !root.saving-settings;
+                    toggled=>{root.toggle-auto-login();}
+                }
+                Rectangle {
+                    height:64px;
+                    Text {x:0px; width:150px; height:parent.height; vertical-alignment:center; font-size:16px;color:#586580;
+                        text:root.pending-auto ? "保存后自动登录" : "登录凭据";}
+                    account := LoginField {
+                        x:157px; y:12px; width:208px; icon:@image-url("login-user.svg");
+                        value <=> root.saved-name; hint:"学号 / 工号"; busy:root.preview || root.saving-settings;
+                        submit=>{secret.focus();}
+                    }
+                    secret := LoginField {
+                        x:377px; y:12px; width:224px; icon:@image-url("login-lock.svg");
+                        value <=> root.saved-password; hint:root.remembered ? "已保存，可更新" : "密码"; masked:true;
+                        busy:root.preview || root.saving-settings; submit=>{root.save-credentials();}
+                    }
+                    Action {x:613px; y:13px; width:92px; label:root.saving-settings ? "处理中" : "保存"; primary:true;
+                        opacity:root.preview || root.saving-settings ? 0.5 : 1;
+                        clicked=>{if !root.preview && !root.saving-settings {root.save-credentials();}}}
+                    Rectangle {y:parent.height - 1px; height:1px; background:#e8edf5;}
+                }
+                InfoLine {height:54px; label:"日志自动刷新";value:root.auto-refresh ? "已开启，每 2 秒检查一次" : "已暂停";}
+                Rectangle {height:15px;}
+                HorizontalLayout {spacing:12px;
+                    Action {label:root.auto-refresh ? "暂停刷新" : "继续刷新";clicked=>{root.auto-refresh=!root.auto-refresh;}}
+                    Action {label:root.preview ? "前往登录" : "退出登录";clicked=>{root.logout();}}
+                    Rectangle {}
+                }
+            }
+        }
+        if root.notice!="": Rectangle {
+            x:(parent.width - self.width)/2; y:parent.height - 61px; width:min(parent.width - 36px,notice-text.preferred-width + 32px);
+            height:41px;border-radius:10px;background:#142440;
+            notice-text:=Text {x:16px;width:parent.width - 32px;text:root.notice;vertical-alignment:center;horizontal-alignment:center;color:white;font-size:14px;overflow:elide;}
+        }
+    }
+}

@@ -35,6 +35,9 @@ pub enum CharonError {
     #[error("私有 DNS 错误: {0}")]
     Dns(String),
 
+    #[error("未获得管理员授权，已停止本次操作")]
+    AuthorizationDenied,
+
     #[error("系统 Split DNS 配置错误: {0}")]
     PlatformDns(String),
 

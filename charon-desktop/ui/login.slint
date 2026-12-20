@@ -1,0 +1,204 @@
+export component LoginField inherits Rectangle {
+    in-out property <string> value;
+    in property <string> hint;
+    in property <image> icon;
+    in property <bool> masked;
+    in property <bool> busy;
+    callback submit();
+    callback edited();
+
+    width: 320px;
+    height: 41px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: editor.has-focus ? #287bff : #b7bfd1;
+    background: root.busy ? #f6f8fc : #ffffff;
+    forward-focus: editor;
+
+    TouchArea {
+        enabled: !root.busy;
+        mouse-cursor: text;
+        clicked => { editor.focus(); }
+    }
+    Image {
+        x: 14px;
+        y: 8px;
+        width: 24px;
+        height: 24px;
+        source: root.icon;
+    }
+    Rectangle {
+        x: 52px;
+        width: parent.width - self.x - 12px;
+        height: parent.height;
+        clip: true;
+
+        Text {
+            visible: root.value == "" && editor.preedit-text == "";
+            text: root.hint; x:0px; width:parent.width; horizontal-alignment:left;
+            vertical-alignment: center;
+            color: #565f74;
+            font-size: 18px;
+        }
+        editor := TextInput {
+            property <length> offset;
+            x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.offset));
+            width: max(parent.width - self.text-cursor-width, self.preferred-width);
+            height: parent.height;
+            text <=> root.value;
+            font-size: root.masked ? 8px : 18px;
+            letter-spacing: root.masked ? 2px : 0px;
+            color: #343c52;
+            vertical-alignment: center;
+            single-line:true;
+            input-type: root.masked ? InputType.password : InputType.text;
+            enabled: !root.busy;
+            accessible-label: root.hint;
+
+            cursor-position-changed(pos) => {
+                if pos.x + self.offset < 0px {
+                    self.offset = -pos.x;
+                } else if pos.x + self.offset > parent.width - self.text-cursor-width {
+                    self.offset = parent.width - self.text-cursor-width - pos.x;
+                }
+            }
+            edited => { root.edited(); }
+            accepted => { root.submit(); }
+        }
+    }
+}
+
+export component LoginWindow inherits Window {
+    in-out property <bool> remember: true;
+    in-out property <string> username;
+    in-out property <string> password;
+    in property <bool> busy;
+    in property <string> message;
+    callback login(string, string);
+
+    title: "Charon";
+    icon: @image-url("day.png");
+    width: 810px;
+    height: 410px;
+    background: #ffffff;
+
+    function submit() {
+        if !root.busy {
+            root.login(root.username, root.password);
+        }
+    }
+
+    Image {
+        x: 0px;
+        y: 0px;
+        width: 405px;
+        height: parent.height;
+        image-fit: cover;
+        source: @image-url("sailing.png");
+        Text {
+            x: 59px;
+            y: 53px;
+            height: 60px;
+            vertical-alignment: center;
+            text: "Charon";
+            font-size: 46px;
+            font-weight: 700;
+            color: #ffffff;
+        }
+    }
+    Text {
+        x: 450px;
+        y: 56px;
+        height: 46px;
+        vertical-alignment: center;
+        text: "登录 Charon";
+        font-size: 34px;
+        font-weight: 700;
+        color: #14182d;
+    }
+    account := LoginField {
+        x: 450px;
+        y: 124px;
+        icon: @image-url("login-user.svg");
+        hint: "学号 / 工号";
+        value <=> root.username;
+        edited => { root.password = ""; }
+        busy: root.busy;
+        submit => {
+            if root.password == "" { secret.focus(); }
+            else { root.submit(); }
+        }
+    }
+    secret := LoginField {
+        x: 450px;
+        y: 183px;
+        icon: @image-url("login-lock.svg");
+        hint: "密码";
+        masked: true;
+        value <=> root.password;
+        busy: root.busy;
+        submit => { root.submit(); }
+    }
+    Rectangle {
+        x:450px; y:232px; width:168px; height:38px;
+        accessible-role: checkbox;
+        accessible-label: "记住账号和密码";
+        accessible-checkable: true;
+        accessible-checked: root.remember;
+        accessible-action-default => { if !root.busy { root.remember = !root.remember; } }
+        forward-focus: keys;
+        Rectangle {
+            x:0px; y:10px; width:18px; height:18px; border-radius:4px;
+            background:root.remember ? #2477ff : white;
+            border-width:keys.has-focus ? 2px : 1px;
+            border-color:keys.has-focus ? #174ea8 : root.remember ? #2477ff : #aab6cc;
+            Text {text:root.remember ? "✓" : "";color:white;font-size:14px;font-weight:700;horizontal-alignment:center;vertical-alignment:center;}
+        }
+        Text {x:26px; width:142px; height:parent.height; text:"记住账号和密码";color:#495470;font-size:15px;vertical-alignment:center;}
+        keys := FocusScope {
+            enabled:!root.busy;
+            key-pressed(e) => {
+                if e.text==" " {root.remember = !root.remember; return accept;}
+                return reject;
+            }
+        }
+        TouchArea { enabled: !root.busy; mouse-cursor:pointer; clicked => { root.remember = !root.remember; } }
+    }
+    Rectangle {
+        x: 450px;
+        y: 281px;
+        width: 320px;
+        height: 44px;
+        border-radius: 7px;
+        background: root.busy ? #78aafa : hit.pressed ? #155ed5 : hit.has-hover ? #196dee : #287cff;
+        accessible-role: button;
+        accessible-label: "登录";
+        accessible-action-default => { root.submit(); }
+
+        Text {
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            text: root.busy ? "登录中…" : "登录";
+            color: #ffffff;
+            font-size: 20px;
+            font-weight: 600;
+        }
+        hit := TouchArea {
+            enabled: !root.busy;
+            mouse-cursor: pointer;
+            clicked => { root.submit(); }
+        }
+    }
+    Text {
+        x: 450px;
+        y: 328px;
+        width: 320px;
+        height: 42px;
+        text: root.message;
+        font-size: 14px;
+        color: #bd3246;
+        wrap: word-wrap;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+}

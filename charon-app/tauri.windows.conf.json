@@ -1,0 +1,19 @@
+{
+  "bundle": {
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": {
+      "LICENSE": "LICENSE",
+      "../xjtu-login-core/THIRD_PARTY_NOTICES": "THIRD_PARTY_NOTICES"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "scripts/windows-hooks.nsh"
+      }
+    }
+  }
+}

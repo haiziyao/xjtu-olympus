@@ -58,8 +58,8 @@ impl Default for CharonConfig {
     fn default() -> Self {
         Self {
             atlas_url: DEFAULT_ATLAS_URL.to_string(),
-            atlas_secret: String::new(),
-            group: proto::default_group(),
+            atlas_secret: proto::default_atlas_header(),
+            group: proto::DEFAULT_GROUP.to_owned(),
             webvpn_origin: DEFAULT_WEBVPN_ORIGIN.to_string(),
             direct_timeout: Duration::from_millis(800),
             webvpn_timeout: Duration::from_secs(15),

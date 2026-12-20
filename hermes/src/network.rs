@@ -49,11 +49,12 @@ fn select_campus_ip(
         && !target.trim().is_empty()
     {
         if let Some((_, ip)) = candidates.iter().find(|(name, ip)| {
-            name == target && matches!(ip, IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local())
+            name == target
+                && matches!(ip, IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local())
         }) {
             return Ok(*ip);
         }
-        bail!("指定网卡 {target} 未找到可用的非回环 IPv4 地址");
+        bail!("campus_interface 指定的网卡未找到可用的非回环 IPv4 地址");
     }
 
     let valid_v4: Vec<(&str, Ipv4Addr)> = candidates

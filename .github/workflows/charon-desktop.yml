@@ -1,0 +1,105 @@
+name: Charon Desktop
+
+on:
+  push:
+    branches: [codex/charon-windows]
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Cargo build profile
+        required: true
+        type: choice
+        default: release
+        options: [release, debug]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: ${{ matrix.target }} (${{ inputs.profile || 'release' }})
+    timeout-minutes: 45
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'push' && '[{"os":"windows-latest","target":"x86_64-pc-windows-msvc"}]' || '[{"os":"macos-latest","target":"aarch64-apple-darwin"},{"os":"macos-latest","target":"x86_64-apple-darwin"},{"os":"windows-latest","target":"x86_64-pc-windows-msvc"},{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"}]') }}
+    env:
+      PROFILE: ${{ inputs.profile || 'release' }}
+      TARGET: ${{ matrix.target }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: charon-app/ui/package-lock.json
+
+      - name: Build Vue frontend for Tauri
+        run: |
+          npm ci --prefix charon-app/ui --replace-registry-host=always
+          npm run build --prefix charon-app/ui
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libdbus-1-dev libgtk-3-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libssl-dev libxdo-dev dbus-bin
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build and archive macOS app
+        if: runner.os == 'macOS'
+        run: |
+          CHARON_UI_BUILT=1 bash charon-app/scripts/package-macos.sh "$PROFILE" "$TARGET"
+          mkdir -p dist
+          ditto -c -k --keepParent target/desktop/Charon.app "dist/Charon-$TARGET.zip"
+
+      - uses: Swatinem/rust-cache@v2
+        if: runner.os == 'Windows'
+
+      - name: Build Windows or Linux executable
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          args=(--package charon-app --bin charon-app --target "$TARGET")
+          if [[ "$PROFILE" == release ]]; then args+=(--release); fi
+          cargo build "${args[@]}"
+
+      - name: Verify Windows split DNS, TLS and cleanup on hosted runner
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $argsList = @('test','-p','charon-runtime','--lib','--target',$env:TARGET)
+          if ($env:PROFILE -eq 'release') { $argsList += '--release' }
+          $before = @(Get-DnsClientNrptRule | ForEach-Object Name)
+          $roots = @(Get-ChildItem Cert:\LocalMachine\Root | ForEach-Object Thumbprint)
+          cargo @argsList windows_browser_roundtrip -- --ignored --nocapture
+          if ($LASTEXITCODE) { throw 'Browser integration test failed' }
+          if (Get-DnsClientNrptRule | Where-Object Name -NotIn $before) { throw 'NRPT cleanup failed' }
+          if (Get-ChildItem Cert:\LocalMachine\Root | Where-Object Thumbprint -NotIn $roots) { throw 'Certificate cleanup failed' }
+
+      - name: Archive Linux executable
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          tar -czf "dist/Charon-$TARGET.tar.gz" LICENSE xjtu-login-core/THIRD_PARTY_NOTICES -C "target/$TARGET/$PROFILE" charon-app
+
+      - name: Build and verify Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./charon-app/scripts/package-windows.ps1 -Target $env:TARGET -Profile $env:PROFILE
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: charon-app-${{ matrix.target }}-${{ inputs.profile || 'release' }}
+          path: dist/*
+          if-no-files-found: error

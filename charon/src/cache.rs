@@ -85,9 +85,9 @@ mod tests {
     async fn route_cache_and_direct_cooldown_lifecycle() {
         let cache = RouterCache::new(Duration::from_millis(60), Duration::from_millis(60));
         let route = RouteResponse {
-            group: "prod".into(),
-            service_name: "community-api".into(),
-            client_ip: "202.117.1.1".into(),
+            group: "prod".parse().unwrap(),
+            service_name: "community-api".parse().unwrap(),
+            client_ip: "202.117.1.1".parse().unwrap(),
             request_advice: RequestAdvice::Direct,
             instances: vec![],
         };

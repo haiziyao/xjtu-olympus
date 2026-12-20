@@ -213,17 +213,17 @@ mod tests {
             "prod",
             NodesResponse {
                 revision: 1,
-                client_ip: "202.117.1.1".into(),
+                client_ip: Some("202.117.1.1".parse().unwrap()),
                 request_advice: RequestAdvice::Direct,
                 ttl: 45,
                 nodes: vec![NodeSummary {
-                    group: "prod".into(),
-                    node_id: "orangepi-1".into(),
-                    campus_ip: "10.69.254.9".into(),
+                    group: "prod".parse().unwrap(),
+                    node_id: "orangepi-1".parse().unwrap(),
+                    campus_ip: "10.69.254.9".parse().unwrap(),
                     services: vec![LocalService {
-                        service_name: "community-api".into(),
+                        service_name: "community-api".parse().unwrap(),
                         protocol: Protocol::Http,
-                        port: 8080,
+                        port: proto::ServicePort::try_new(8080).unwrap(),
                         healthy: true,
                     }],
                     last_seen_secs_ago: 1,
