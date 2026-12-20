@@ -1,0 +1,439 @@
+//! Atlas 指定上游。认证只在 Login Core 内进行，浏览器和网关不共享请求头。
+use std::{net::IpAddr, time::Duration};
+
+use axum::{
+    body::{Body, to_bytes},
+    extract::Request,
+    http::{HeaderMap, HeaderValue, Method, StatusCode as Code, Uri, header},
+    response::Response,
+};
+use charon_core::atlas::Endpoint;
+use tokio::time::timeout;
+use url::{Position, Url};
+use xjtu_login_core::AccountContext;
+
+mod channel;
+pub use channel::Selector;
+
+mod html;
+
+const LIMIT: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForwardError {
+    route_failure: bool,
+    pub status: Code,
+    pub reason: &'static str,
+}
+
+impl ForwardError {
+    const fn new(status: Code, reason: &'static str) -> Self {
+        Self {
+            status,
+            reason,
+            route_failure: false,
+        }
+    }
+
+    const fn route(status: Code, reason: &'static str) -> Self {
+        Self {
+            status,
+            reason,
+            route_failure: true,
+        }
+    }
+
+    pub fn refresh_worthy(&self) -> bool {
+        self.route_failure
+    }
+
+    const fn gateway(reason: &'static str) -> Self {
+        Self::new(Code::BAD_GATEWAY, reason)
+    }
+}
+
+const TIMEOUT: ForwardError = ForwardError::route(Code::GATEWAY_TIMEOUT, "等待上游响应超时");
+const REDIRECT: ForwardError = ForwardError::gateway("上游重定向目标无效或不允许访问");
+
+fn login_error(error: xjtu_login_core::Error) -> ForwardError {
+    use xjtu_login_core::Error::*;
+    // 网络错误和认证异常可能带有站点信息。仅使用固定分类，不传递原始文本。
+    ForwardError::gateway(match error {
+        Transport => return ForwardError::route(Code::BAD_GATEWAY, "连接上游或发送请求失败"),
+        Network(_) | ProbeUnavailable => "无法连接认证服务",
+        SessionExpired => "登录会话已过期",
+        CredentialsRequired => "登录凭据不可用",
+        Rejected => "登录被拒绝",
+        CaptchaRequired => "登录需要图形验证码",
+        MfaRequired => "登录需要二次验证",
+        IdentityRequired => "登录需要选择身份",
+        IdentityMissing | IdentityMismatch => "登录身份校验失败",
+        UnsupportedRoute => "目标不支持当前访问通道",
+        InvalidRequest => "上游请求参数无效",
+        InvalidJson | Unexpected(_) | Http(_, _) => "认证服务返回异常响应",
+    })
+}
+
+pub async fn forward(
+    ctx: &AccountContext,
+    endpoint: Endpoint,
+    selector: &Selector,
+    req: Request,
+    hosts: &[(Endpoint, String)],
+    trace: &mut crate::logs::Trace,
+) -> Result<Response, ForwardError> {
+    // 当前部署只接受校内 10/8 中的服务。拒绝回环、本机链路和公网目标。
+    if !matches!(endpoint.addr.ip(), IpAddr::V4(ip) if ip.octets()[0] == 10)
+        || endpoint.addr.port() == 0
+    {
+        return Err(ForwardError::gateway("上游地址或端口不在允许范围内"));
+    }
+    let direct = selector.direct(ctx, endpoint).await;
+    trace.selected(endpoint, direct);
+    let retry = direct.then(|| retry_request(&req)).flatten();
+    timeout(Duration::from_secs(45), async {
+        let result = send(ctx, endpoint, direct, req, hosts).await;
+        if direct && result.as_ref().is_err_and(|err| err.refresh_worthy()) {
+            selector.failed_direct(endpoint).await;
+            if let Some(retry) = retry {
+                trace.selected(endpoint, false);
+                return send(ctx, endpoint, false, retry, hosts).await;
+            }
+        }
+        result
+    })
+    .await
+    .map_err(|_| ForwardError::route(Code::GATEWAY_TIMEOUT, "转发总耗时超限"))?
+}
+
+// Never retry a write or replay a body, even if it uses GET.
+fn retry_request(req: &Request) -> Option<Request> {
+    use http_body::Body as _;
+    if !matches!(req.method(), &Method::GET | &Method::HEAD)
+        || !req.body().is_end_stream()
+        || req.body().size_hint().exact() != Some(0)
+    {
+        return None;
+    }
+    let mut retry = Request::builder()
+        .method(req.method())
+        .uri(req.uri())
+        .version(req.version())
+        .body(Body::empty())
+        .ok()?;
+    *retry.headers_mut() = req.headers().clone();
+    Some(retry)
+}
+
+fn target(endpoint: Endpoint, uri: &Uri) -> Result<Url, Code> {
+    let path = uri.path_and_query().ok_or(Code::BAD_REQUEST)?.as_str();
+    if uri.scheme().is_some() || uri.authority().is_some() || !path.starts_with('/') {
+        return Err(Code::BAD_REQUEST);
+    }
+    let scheme = if endpoint.https { "https" } else { "http" };
+    // 不用 join，防止 //host 被解释成新 authority。
+    Url::parse(&format!("{scheme}://{}{path}", endpoint.addr)).map_err(|_| Code::BAD_REQUEST)
+}
+
+fn location(base: &Url, next: &Url) -> Result<HeaderValue, Code> {
+    // 浏览器会把 //host 视为跨站跳转。
+    if next.origin() != base.origin()
+        || next.path().starts_with("//")
+        || !next.username().is_empty()
+        || next.password().is_some()
+    {
+        return Err(Code::BAD_GATEWAY);
+    }
+    HeaderValue::from_str(&next[Position::BeforePath..]).map_err(|_| Code::BAD_GATEWAY)
+}
+
+fn copy_headers(headers: &HeaderMap, allowed: &[&'static str]) -> HeaderMap {
+    let mut result = HeaderMap::new();
+    for &key in allowed {
+        for value in headers.get_all(key) {
+            result.append(key, value.clone());
+        }
+    }
+    result
+}
+
+async fn send(
+    ctx: &AccountContext,
+    endpoint: Endpoint,
+    direct: bool,
+    req: Request,
+    hosts: &[(Endpoint, String)],
+) -> Result<Response, ForwardError> {
+    let (parts, body) = req.into_parts();
+    let url =
+        target(endpoint, &parts.uri).map_err(|status| ForwardError::new(status, "请求路径无效"))?;
+    match parts.method {
+        Method::GET | Method::HEAD | Method::OPTIONS => {}
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE => {
+            let host = parts
+                .headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .ok_or(ForwardError::new(Code::BAD_REQUEST, "请求主机名无效"))?;
+            if !parts
+                .headers
+                .get(header::ORIGIN)
+                .is_some_and(|origin| origin == format!("https://{host}").as_str())
+            {
+                return Err(ForwardError::new(Code::FORBIDDEN, "写请求来源校验失败"));
+            }
+        }
+        _ => {
+            return Err(ForwardError::new(
+                Code::METHOD_NOT_ALLOWED,
+                "不支持该请求方法",
+            ));
+        }
+    }
+    let headers = copy_headers(
+        &parts.headers,
+        &[
+            "accept",
+            "accept-language",
+            "content-type",
+            "range",
+            "if-range",
+            "if-match",
+            "if-none-match",
+            "if-modified-since",
+            "if-unmodified-since",
+        ],
+    );
+    let body = to_bytes(body, LIMIT)
+        .await
+        .map_err(|_| ForwardError::new(Code::PAYLOAD_TOO_LARGE, "请求体过大或读取失败"))?;
+    let requester = if direct {
+        ctx.requester().direct()
+    } else {
+        ctx.requester().webvpn()
+    };
+    let mut request = requester
+        .request(parts.method.clone(), url.as_str())
+        .header("accept-encoding", "identity")
+        .timeout(Duration::from_secs(45))
+        .headers(headers);
+    if !body.is_empty() {
+        request = request.body(body.to_vec());
+    }
+    // 仅调用一次。Login Core 只允许无请求体的 GET/HEAD 在认证过期时重新登录。
+    // Login Core 将底层超时也归为 Transport，单独限定等待响应头的时间。
+    let mut upstream = timeout(Duration::from_secs(30), request.send())
+        .await
+        .map_err(|_| TIMEOUT)?
+        .map_err(login_error)?;
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = upstream.status();
+    if matches!(upstream.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+        let next = xjtu_login_core::redirect_target(&upstream).map_err(|_| REDIRECT)?;
+        let value = if next.origin() == url.origin() {
+            location(&url, &next).map_err(|_| REDIRECT)?
+        } else {
+            let name = html::service_host(&next, hosts).ok_or(REDIRECT)?;
+            let path = location(&next, &next).map_err(|_| REDIRECT)?;
+            HeaderValue::from_str(&format!(
+                "https://{name}{}",
+                path.to_str().map_err(|_| REDIRECT)?
+            ))
+            .map_err(|_| REDIRECT)?
+        };
+        response.headers_mut().insert(header::LOCATION, value);
+        return Ok(response);
+    }
+    *response.headers_mut() = copy_headers(
+        upstream.headers(),
+        &[
+            "content-type",
+            "content-encoding",
+            "content-language",
+            "content-disposition",
+            "accept-ranges",
+            "content-range",
+            "etag",
+            "last-modified",
+            "vary",
+            "content-security-policy",
+            "x-content-type-options",
+            "x-frame-options",
+        ],
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    let is_html = upstream
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/html"));
+    if !direct && is_html && parts.method != Method::HEAD {
+        if upstream
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .is_some_and(|v| v != "identity")
+        {
+            return Err(ForwardError::gateway("不支持该网页压缩编码"));
+        }
+        if upstream.status() == Code::PARTIAL_CONTENT {
+            return Err(ForwardError::gateway("无法还原分段网页响应"));
+        }
+        let mut data = Vec::new();
+        while let Some(chunk) = upstream.chunk().await.map_err(|err| {
+            if err.is_timeout() {
+                TIMEOUT
+            } else {
+                ForwardError::gateway("读取上游网页响应失败")
+            }
+        })? {
+            if data.len() + chunk.len() > LIMIT {
+                return Err(ForwardError::gateway("上游网页超过大小限制"));
+            }
+            data.extend_from_slice(&chunk);
+        }
+        let page = html::restore(
+            std::str::from_utf8(&data)
+                .map_err(|_| ForwardError::gateway("上游网页编码不是 UTF-8"))?,
+            hosts,
+        )
+        .map_err(|status| ForwardError::new(status, "还原 WebVPN 网页失败"))?;
+        for key in [header::ETAG, header::ACCEPT_RANGES, header::LAST_MODIFIED] {
+            response.headers_mut().remove(key);
+        }
+        *response.body_mut() = Body::from(page);
+    } else {
+        *response.body_mut() = Body::from_stream(upstream.bytes_stream());
+    }
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, routing::get};
+    use xjtu_login_core::Account;
+
+    #[test]
+    fn failures_are_distinct_and_redacted() {
+        use xjtu_login_core::Error;
+        let connection = login_error(Error::Transport);
+        let expired = login_error(Error::SessionExpired);
+        assert_ne!(connection.reason, expired.reason);
+        assert_ne!(connection.reason, REDIRECT.reason);
+        assert_eq!(TIMEOUT.status, Code::GATEWAY_TIMEOUT);
+        assert_eq!(
+            login_error(Error::Network("private")),
+            login_error(Error::Network("other"))
+        );
+        assert_eq!(
+            login_error(Error::Unexpected("sensitive")),
+            ForwardError::gateway("认证服务返回异常响应")
+        );
+    }
+
+    #[test]
+    fn only_empty_reads_can_fall_back() {
+        for method in ["GET", "HEAD", "POST", "DELETE", "PATCH", "PUT", "OPTIONS"] {
+            for bytes in ["", "payload"] {
+                let req = Request::builder()
+                    .method(method)
+                    .uri("/data?k=v")
+                    .body(Body::from(bytes))
+                    .unwrap();
+                assert_eq!(
+                    retry_request(&req).is_some(),
+                    bytes.is_empty() && matches!(method, "GET" | "HEAD")
+                );
+            }
+        }
+        assert!(login_error(xjtu_login_core::Error::Transport).refresh_worthy());
+        assert!(!login_error(xjtu_login_core::Error::SessionExpired).refresh_worthy());
+        assert!(!REDIRECT.refresh_worthy());
+    }
+
+    #[test]
+    fn pinned_origin_and_redirects() {
+        let endpoint = Endpoint {
+            addr: "10.0.0.10:8080".parse().unwrap(),
+            https: false,
+        };
+        let url = target(endpoint, &"//example.com/a?x=1".parse().unwrap()).unwrap();
+        assert_eq!(url.as_str(), "http://10.0.0.10:8080//example.com/a?x=1");
+        assert!(location(&url, &url).is_err());
+        assert!(location(&url, &url.join("//example.com").unwrap()).is_err());
+        assert!(location(&url, &url.join("http://10.0.0.10:9090/").unwrap()).is_err());
+        assert_eq!(
+            location(&url, &url.join("/dir?q=1#abc").unwrap()).unwrap(),
+            "/dir?q=1#abc"
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_resource_is_streamed_without_credentials() {
+        let ctx = AccountContext::builder(Account::new("test", "test".into()).unwrap())
+            .device_name("test")
+            .build()
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Endpoint {
+            addr: listener.local_addr().unwrap(),
+            https: false,
+        };
+        let router = Router::new().route(
+            "/img",
+            get(|req: Request| async move {
+                assert_eq!(req.uri().query(), Some("v=2"));
+                for key in ["cookie", "authorization", "x-xjtu-atlas-secret"] {
+                    assert!(!req.headers().contains_key(key));
+                }
+                (
+                    [
+                        ("content-type", "image/png"),
+                        ("set-cookie", "sid=private"),
+                        ("x-token", "private"),
+                    ],
+                    vec![0u8, 255],
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let req = Request::builder()
+            .uri("/img?v=2")
+            .header("cookie", "secret")
+            .header("authorization", "secret")
+            .header("x-xjtu-atlas-secret", "secret")
+            .body(Body::empty())
+            .unwrap();
+        let response = send(&ctx, endpoint, true, req, &[]).await.unwrap();
+        assert_eq!(response.headers()["content-type"], "image/png");
+        assert!(!response.headers().contains_key("set-cookie"));
+        assert!(!response.headers().contains_key("x-token"));
+        assert_eq!(
+            &to_bytes(response.into_body(), LIMIT).await.unwrap()[..],
+            &[0, 255]
+        );
+        assert_eq!(
+            forward(
+                &ctx,
+                endpoint,
+                &Selector::default(),
+                Request::new(Body::empty()),
+                &[],
+                &mut crate::logs::Logs::memory().begin(
+                    endpoint.addr,
+                    "test".into(),
+                    &Method::GET,
+                    "/"
+                )
+            )
+            .await
+            .unwrap_err(),
+            ForwardError::gateway("上游地址或端口不在允许范围内")
+        );
+        server.abort();
+    }
+}

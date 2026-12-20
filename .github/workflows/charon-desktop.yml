@@ -78,9 +78,9 @@ jobs:
       - name: Verify macOS live service discovery and cleanup
         if: matrix.target == 'aarch64-apple-darwin'
         run: |
-          python3 -m unittest discover -s charon/core/tests -p 'test_*.py'
-          cargo build -p charon-runtime --example macos_live --locked --release --target "$TARGET"
-          /usr/bin/python3 -ISB charon/runtime/tests/macos_live.py "target/$TARGET/release/examples/macos_live"
+          python3 -m unittest discover -s charon/app/tests -p 'test_*.py'
+          cargo build -p charon-app --example macos_live --locked --release --target "$TARGET"
+          /usr/bin/python3 -ISB charon/app/tests/macos_live.py "target/$TARGET/release/examples/macos_live"
 
       - name: Build Windows or Linux executable
         if: runner.os != 'macOS'
@@ -94,7 +94,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          $argsList = @('test','-p','charon-runtime','--lib','--target',$env:TARGET)
+          $argsList = @('test','-p','charon-app','--lib','--target',$env:TARGET)
           if ($env:PROFILE -eq 'release') { $argsList += '--release' }
           $before = @(Get-DnsClientNrptRule | ForEach-Object Name)
           $roots = @(Get-ChildItem Cert:\LocalMachine\Root | ForEach-Object Thumbprint)

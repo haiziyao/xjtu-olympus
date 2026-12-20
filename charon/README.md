@@ -4,13 +4,24 @@
 
 日常使用从 **[app](app/)** 开始。登录校园账号后，Charon 自动查询 Atlas。点击「启动接入」后，在常用浏览器中访问 [OpenLife](https://openlife.hub.xjtu.cn/)。Windows 和 macOS 支持系统接入，Linux 目前支持应用内检测与托盘。
 
-| 目录 | 维护范围 |
-|---|---|
-| [app](app/) | 正式桌面端，含 Vue 界面、Tauri 入口和安装脚本 |
-| [runtime](runtime/) | 登录会话、目录刷新、日志、系统接入和退出恢复 |
-| [core](core/) | 域名匹配、DNS 应答、路由与 HTTPS 转发 |
-| [shared](shared/) | 两代桌面端共用的账号保存和自启动逻辑 |
-| [cli](cli/) | 独立的路由检查和诊断工具 |
-| [slint](slint/) | 旧版桌面端，保留供兼容维护 |
+## 从哪里改
 
-Cargo 包名保持不变。请在仓库根目录执行构建命令。
+| 目录 | Cargo 包 | 职责 |
+|---|---|---|
+| [app](app/) | `charon-app` | Tauri 桌面端、Vue 界面、校园登录、系统接入、日志、安装和更新 |
+| [core](core/) | `xjtu-charon-core` | 可独立使用的 Rust 库，提供域名匹配、Atlas 客户端、DNS 和 HTTP(S) 转发 |
+
+修改浏览器接入或目录刷新，先看[桌面运行机制](app/RUNTIME.md)。只需要嵌入私有域名解析与转发时，参考 [Core 示例](core/README.md)。Core 无需构建桌面端。
+
+## 本地验证
+
+从 Olympus 仓库根目录执行。桌面端的系统依赖和打包步骤见[构建说明](app/README.md#从源码构建)。
+
+```sh
+cargo test --locked -p xjtu-charon-core --all-features
+npm ci --prefix charon/app/ui
+npm run build --prefix charon/app/ui
+cargo test --locked -p charon-app
+```
+
+[桌面构建工作流](../.github/workflows/charon-desktop.yml) 在托管 Windows 和 macOS 上验证系统接入与清理。发布步骤见[工作区说明](../README.md#开发与发布)。

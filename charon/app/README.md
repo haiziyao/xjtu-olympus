@@ -18,8 +18,8 @@ Charon 让你在常用浏览器里打开校内服务。以 OpenLife 为例，在
 | 文件 | 打开方式 |
 |---|---|
 | `Charon-Windows-x64-Setup.exe` | 安装到当前用户的 Windows 环境，从开始菜单打开 Charon。 |
-| `Charon-x86_64-pc-windows-msvc.zip` | 解压完整目录，运行 `charon-app.exe`。[Beta 1](https://github.com/haiziyao/xjtu-olympus/releases/tag/charon-v0.1.0-beta.1) 需要按该版本说明在设置中填写 Atlas 服务密钥。 |
-| `Charon.app` | 在 macOS 上打开应用。需要自己构建时，见[从源码构建](#从源码构建)。 |
+| `Charon-*-apple-darwin.zip` | Apple 芯片选择 aarch64，Intel 选择 x86_64。解压后打开 Charon.app。 |
+| `Charon-x86_64-unknown-linux-gnu.tar.gz` | 解压后运行 charon-app。 |
 
 下面的步骤适用于当前源码构建的桌面端。
 
@@ -60,9 +60,9 @@ Charon 让你在常用浏览器里打开校内服务。以 OpenLife 为例，在
 |---|---|
 | 登录提示验证码、二次验证或身份选择 | 当前桌面登录只显示挑战提示，尚不能在窗口里完成这些验证。 |
 | 登录成功，目录加载失败 | 检查 Atlas 地址、网络和目录服务状态。 |
-| 管理员能看到节点，桌面端找不到站点 | 桌面端查询 `prod` 组。请核对上报分组、服务名、健康状态和地址范围，详见[运行时](../runtime/README.md#哪些站点能接入)。 |
+| 管理员能看到节点，桌面端找不到站点 | 桌面端查询 `prod` 组。请核对上报分组、服务名、健康状态和地址范围，详见[运行时](RUNTIME.md#哪些站点能接入)。 |
 | 检测成功，浏览器打不开 | 确认概览显示「浏览器已接入」。如果请求日志里没有该域名，检查浏览器安全 DNS、系统代理、PAC、TUN 或企业策略是否接管了请求。 |
-| 新上线的站点仍不能访问 | 等待下一次目录刷新，核对 Atlas 上的服务名、协议、分组和健康状态。若浏览器缓存了之前的失败解析，稍后再试。 |
+| 新上线的站点仍不能访问 | 在概览点击「重新检测」，核对 Atlas 上的服务名、协议、分组和健康状态。若浏览器缓存了之前的失败解析，稍后再试。 |
 | 只能看到最近的请求 | 「清空视图」只隐藏此前记录。在「请求日志 → 查看归档」查历史。「设置 → 日志管理」中的删除操作会删除日志文件和备份。 |
 
 ## 账号与配置
@@ -74,7 +74,7 @@ macOS 和 Linux 的配置目录为 `~/.config/xjtu-olympus/`，Windows 为 `%USE
 | `charon-account.toml` | 保存校园账号、密码和自动登录选择。取消记住并保存后清除账号密码。 |
 | `desktop-atlas.toml` | 自定义 HTTPS 地址。使用「恢复默认地址」后还需点击「保存配置」。 |
 | `desktop-default-atlas.toml` | 旧版配置，当前桌面端不读取。 |
-| `charon.toml` | 命令行配置，当前桌面端不读取。 |
+| `charon.toml` | 历史命令行配置，桌面端不读取。 |
 
 在「设置 → Atlas 服务」保存自定义 HTTPS 地址。地址不能带账号、查询参数或片段。恢复默认并保存后，应用会移除地址覆盖，直接使用内置地址。macOS 和 Linux 上的桌面凭据文件应仅允许本人读写（`0600`）。
 
@@ -112,4 +112,4 @@ cargo build --release -p charon-app --bin charon-app --target x86_64-pc-windows-
 
 按[工作流中的 Linux 依赖清单](../../.github/workflows/charon-desktop.yml)准备 GTK、WebKitGTK 和托盘支持库。在 Linux x64 主机执行 `cargo build --release -p charon-app --bin charon-app`，启动 `target/release/charon-app`。
 
-[Olympus](../../README.md) · [运行时与日志](../runtime/README.md) · [客户端架构](../../docs/04-charon-design.md)
+[Olympus](../../README.md) · [运行时与日志](RUNTIME.md) · [客户端架构](../../docs/04-charon-design.md)

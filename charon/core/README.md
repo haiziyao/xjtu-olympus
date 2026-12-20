@@ -13,7 +13,7 @@
 |---|---|
 | 在自己的 Rust 应用中解析私有域名 | [匹配一个私有域](#匹配一个私有域) |
 | 用本地 HTML 检查转发 | [本地 HTTPS 示例](#用本地页面验证-https-转发) |
-| 把校园登录与真实目录组合起来 | [Charon Runtime](../runtime/README.md) |
+| 把校园登录与真实目录组合起来 | [桌面运行机制](../app/RUNTIME.md) |
 | 直接在浏览器使用服务 | [Charon 桌面应用](../app/README.md) |
 
 ## 在应用中接入
@@ -36,7 +36,7 @@ xjtu-charon-core = { path = "../xjtu-olympus/charon-core", features = ["atlas", 
 | `proxy` | 根据已注册主机名选择 HTTP 上游，支持自定义转发器 |
 | `https` | 包含 `proxy`，校验 TLS SNI 和 HTTP Host 并提供 HTTPS 入口 |
 
-以下示例按需启用对应特性。工作区内执行 `cargo test -p xjtu-charon-core --all-features` 可验证这些能力和下面的 Rust 示例。需要接入真实校内服务时参考 [charon-runtime](../runtime/README.md)。只想在本地验证转发时，使用本文的 OpenLife 模拟上游。
+以下示例按需启用对应特性。工作区内执行 `cargo test -p xjtu-charon-core --all-features` 可验证这些能力和下面的 Rust 示例。需要接入真实校内服务时参考 [桌面运行机制](../app/RUNTIME.md)。只想在本地验证转发时，使用本文的 OpenLife 模拟上游。
 
 ## 匹配一个私有域
 
@@ -138,33 +138,10 @@ HTML 后可依次指定 DNS 端口、HTTPS 端口及新建的公开 DER 文件�
 仅提供首页和同目录下可选的 `styles.css`、`assets/launcher-icon.png`、`assets/campus-path.webp`。
 请使用公开测试内容，本机其他进程也可访问这些文件。Rust 示例本身不会修改系统设置。
 
-### macOS 本机验收（源码工作区）
-
-运行 `charon/core/examples/openlife-macos.command` 做单次直连自检，使用相邻 XJTU-Launcher 仓库的欢迎页。
-默认只在本次请求中验证临时证书，不写钥匙串或代理例外，不打开浏览器。
-启动器调用一次 sudo，在 lo0 首选 `127.0.0.2`（/32）。若已分配或其 443 被占用，
-从 `127.0.0.3` 至 `127.0.0.254` 未分配的地址中随机选一个，日志打印冲突原因及实际入口。
-备用入口也冲突时停止。权限错误不触发换址。每次启动重新优先尝试首选地址。
-仅在该地址绑定 443，交给普通用户的 Rust 进程，DNS 返回实际监听地址。
-不监听 80，不回退至默认回环的 443。正常清理只移除本次创建的地址。
-要求 Wi-Fi、已有的 `/etc/resolver/hub.xjtu.cn` 指向 127.0.0.1:15353、专用地址的 443 和本地 DNS 端口 15353 空闲。
-
-指定 `--interactive` 时，自检通过后可在终端输入 `YES` 继续日常浏览器验收，直接回车退出。
-确认继续或显式指定 `--system-integration` 时，启动器还会临时将该进程的
-单域名、非 CA、24 小时自签证书加入系统钥匙串并设为 SSL 信任，私钥不落盘。
-此信任对本机所有用户生效。仅在有静态系统代理时为 Wi-Fi 补充该完整域名的代理例外。
-不配置第三方代理软件，不支持 PAC、TUN 或浏览器自行指定的代理。
-
-看到系统 HTTPS 检查成功后，在日常浏览器访问 `https://openlife.hub.xjtu.cn/`。
-切换系统代理后，例外重新生效可能需要几秒。代理软件反复覆盖例外时，启动器会停止。
-按 Ctrl+C、正常退出或到达 12 小时限制时，启动器尝试撤销本次例外和证书。
-断电或强制杀进程会跳过清理。如遇残留，按终端打印的 SHA256 核对系统钥匙串证书，
-并核对 Wi-Fi 的代理例外，只清理本次添加的项目。
-
 ## Atlas 服务发现
 
 启用 `atlas` 后，`charon_core::atlas::AtlasClient::fetch` 按分组获取健康 HTTP(S) 实例。
 传入上一次的 ETag 时，304 返回 `Ok(None)`。客户端不追随重定向，自动发送协议固定识别头。
 `DnsResponder::live` 在查询时读取调用方提供的快照。
 `WebProxy::with_forwarder` 校验域名及 SNI 后将请求交给异步处理器。
-调用方负责端点范围、快照过期和通道选择。[Charon Runtime](../runtime/README.md) 展示了如何组合 Atlas 目录、校园登录和本地转发。
+调用方负责端点范围、快照过期和通道选择。[桌面运行机制](../app/RUNTIME.md) 展示了如何组合 Atlas 目录、校园登录和本地转发。

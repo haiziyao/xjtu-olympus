@@ -7,10 +7,7 @@ members = [
     "xjtu-login-core",
     "demo",
     "charon/core",
-    "charon/runtime",
-    "charon/slint",
     "charon/app",
-    "charon/cli",
 ]
 
 [workspace.dependencies]
@@ -28,12 +25,9 @@ anyhow = "1"
 thiserror = "2"
 nutype = { version = "0.8", features = ["serde"] }
 zeroize = "1"
-cookie_store = { version = "0.22", default-features = false }
 
 # 登录与示例
 scraper = { version = "0.24", default-features = false }
-rpassword = "7"
-dotenvy = "0.15"
 http = "1"
 
 # atlas (v0.1)
@@ -55,6 +49,4 @@ hickory-proto = { version = "0.25", default-features = false }
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "http1", "http2", "server-auto"] }
-tower = { version = "0.5", default-features = false }

@@ -57,8 +57,7 @@ flowchart LR
 |---|---|
 | 用常用浏览器访问 Welcome、Chat 或 OpenLife | [Charon 桌面应用](charon/app/README.md) |
 | 在自己的 Rust 程序里使用域名匹配、DNS 或本地 HTTPS | [Charon Core](charon/core/README.md) |
-| 理解目录刷新、认证、转发与日志如何协作 | [Charon Runtime](charon/runtime/README.md) |
-| 检查指定分组的路由和候选实例 | [Charon CLI](charon/cli/README.md) |
+| 理解目录刷新、认证、转发与日志如何协作 | [桌面运行机制](charon/app/RUNTIME.md) |
 
 ## 校园应用开发
 

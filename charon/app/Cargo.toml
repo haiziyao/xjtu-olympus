@@ -8,8 +8,16 @@ publish = false
 [dependencies]
 toml.workspace = true
 tempfile = "3"
-charon-runtime = { path = "../runtime" }
-tauri = {version="2.12.4",features= ["tray-icon", "custom-protocol"] }
+charon-core = { package = "xjtu-charon-core", path = "../core", features = ["https", "dns-server", "atlas"] }
+xjtu-login-core = { path = "../../xjtu-login-core" }
+reqwest = { workspace = true, features = ["stream"] }
+axum.workspace = true
+url.workspace = true
+rustls.workspace = true
+rcgen.workspace = true
+time = { version = "0.3", features = ["formatting"] }
+http-body = "1"
+tauri = { version = "2.12.4", features = ["tray-icon", "custom-protocol"] }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -19,8 +27,13 @@ chrono = "0.4"
 [build-dependencies]
 tauri-build = { version = "2.7", features = [] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1", features = ["net", "fs"] }
+
 [target.'cfg(windows)'.dependencies]
-windows = {version = "0.62", features = ["Win32_UI_Shell"] }
+base64.workspace = true
+rand.workspace = true
+windows = { version = "0.62", features = ["Win32_UI_Shell"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tauri-plugin-updater = "2.14"

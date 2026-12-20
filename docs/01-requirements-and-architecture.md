@@ -27,7 +27,7 @@ sequenceDiagram
     C-->>B: 返回页面
 ```
 
-[Hermes](03-hermes-design.md) 每次上报前重新检测地址。[Atlas](02-atlas-design.md) 维护目录，业务数据由客户端向服务实例请求。[Charon](04-charon-design.md) 在目录有效期内解析并转发已获准的站点。节点未续租时，客户端必须停止使用过期地址。
+[Hermes](03-hermes-design.md) 每次上报前重新检测地址。[Atlas](02-atlas-design.md) 维护目录，业务数据由客户端向服务实例请求。[Charon](04-charon-design.md) 在目录有效期内解析并转发已获准的站点。Atlas 清理未续租的节点后，客户端在目录刷新时移除相应路由。
 
 ## 数据约定
 
@@ -38,7 +38,7 @@ sequenceDiagram
 | 服务 | `name` | 用户访问的逻辑名称，例如 `welcome`。 |
 | 实例 | 节点地址、协议与端口 | 一个服务可以在多个节点上运行，客户端从健康实例中选择目标。 |
 
-报文与默认值见 [Proto](../proto/README.md)。学校站点的 Auto 选路由 Login Core 处理。自建站点的访问建议由 Atlas 根据客户端来源给出，Charon Runtime 按建议选择通道。
+报文与默认值见 [Proto](../proto/README.md)。学校站点的 Auto 选路由 Login Core 处理。Charon 也通过 Login Core 在本机选择通道，切换网络无需重新拉取 Atlas 目录。
 
 ## 部署边界
 

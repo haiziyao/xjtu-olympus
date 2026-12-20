@@ -4,7 +4,7 @@ mod session;
 mod tray;
 #[cfg(any(windows, target_os = "macos"))]
 mod updates;
-use charon_runtime::{
+use charon_app::{
     DesktopSession, desktop,
     logs::{self as archive, Channel, Entry, Logs},
 };
@@ -206,7 +206,6 @@ async fn catalog_sites(state: State<'_, AppState>) -> Result<Vec<Site>, String> 
     Ok(session
         .cached_catalog()
         .await?
-        .sites
         .into_iter()
         .map(|site| site_status(site, &[]))
         .collect())
@@ -234,7 +233,7 @@ async fn probe(state: State<'_, AppState>) -> Result<Report, String> {
             let warning=result.err().unwrap_or_default();
             let mut entries=state.checks.query(Default::default());
             entries.retain(|e|e.id>previous);
-            let sites=catalog.sites.into_iter().map(|site|site_status(site,&entries)).collect();
+            let sites=catalog.into_iter().map(|site|site_status(site,&entries)).collect();
             Ok(Report{sites,warning})
         }=>result
     }

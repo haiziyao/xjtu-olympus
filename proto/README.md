@@ -7,7 +7,7 @@
 
 [![MIT + NO CLAUDE](https://img.shields.io/badge/License-MITNC--1.0-b31b1b)](LICENSE)
 
-[Atlas](../atlas/README.md)、[Hermes](../hermes/README.md) 和 [Charon](../charon/cli/README.md) 共用的路径、类型与校验规则。这里定义线上 JSON 契约，HTTP 收发与重试由各组件负责。
+[Atlas](../atlas/README.md)、[Hermes](../hermes/README.md) 和 [Charon](../charon/core/README.md) 共用的路径、类型与校验规则。这里定义线上 JSON 契约，HTTP 收发与重试由各组件负责。
 
 ## 请求速查
 
@@ -29,10 +29,10 @@
 
 ## 分组示例
 
-[Hermes 模板](../hermes/hermes.example.toml) 上报 `test` 组的 `community-api`。查询该实例使用 `GET /api/v1/route?service=community-api&group=test`。桌面端读取 `GET /api/v1/nodes?group=prod`，再按[站点范围](../charon/runtime/README.md#哪些站点能接入)筛选实例。排查时请区分协议缺省值和调用方明确传入的值。
+[Hermes 模板](../hermes/hermes.example.toml) 上报 `test` 组的 `community-api`。查询该实例使用 `GET /api/v1/route?service=community-api&group=test`。桌面端读取 `GET /api/v1/nodes?group=prod`，再按[站点范围](../charon/app/RUNTIME.md#哪些站点能接入)筛选实例。排查时请区分协议缺省值和调用方明确传入的值。
 
 ## 修改协议
 
-先改对应的请求或响应结构，检查旧数据缺省字段能否反序列化，再同步生产端与消费端。工作区根目录执行 `cargo test -p proto -p atlas -p hermes -p charon`。独立目录客户端可另跑 `cargo test -p xjtu-charon-core --features atlas`。
+先改对应的请求或响应结构，检查旧数据缺省字段能否反序列化，再同步生产端与消费端。工作区根目录执行 `cargo test -p proto -p atlas -p hermes`。独立目录客户端可另跑 `cargo test -p xjtu-charon-core --features atlas`。
 
 [工作区](../README.md)

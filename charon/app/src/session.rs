@@ -1,10 +1,8 @@
 //! 登录凭据只由 Rust 端读取，WebView 不持有从本地配置取出的密码。
-#[path = "../../shared/autostart.rs"]
 mod autostart;
-#[path = "../../shared/credentials.rs"]
 mod credentials;
 
-use charon_runtime::{DesktopSession, desktop};
+use charon_app::{DesktopSession, desktop};
 use credentials::Mode;
 use std::{sync::Arc, time::Duration};
 use tokio::{task::spawn_blocking, time::timeout};
