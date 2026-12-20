@@ -296,9 +296,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         checks: Logs::open(dir.join("Checks"))?,
         exiting: false.into(),
     };
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    {
+        // Use the same shell identity as the installed Start menu shortcut.
+        let id = windows::core::HSTRING::from(context.config().identifier.as_str());
+        // SAFETY: id owns a NUL-terminated UTF-16 string for the duration of this call.
+        #[allow(unsafe_code)]
+        unsafe {
+            windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(&id)?;
+        }
+    }
     let app = tauri::Builder::default()
         .manage(state)
         .setup(|app| {
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                window.set_skip_taskbar(false)?;
+                window.set_icon(tauri::include_image!("icons/icon.png"))?;
+            }
             if let Err(err) = tray::setup(app.handle()) {
                 eprintln!("无法创建托盘：{err}")
             }
@@ -322,7 +338,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             clear_view,
             delete_logs
         ])
-        .build(tauri::generate_context!())?;
+        .build(context)?;
     app.run(move |app, event| {
         let state = app.state::<AppState>();
         match event {

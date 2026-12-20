@@ -36,7 +36,10 @@ fn error(code: i32) -> String {
         21 => "另一接入会话正在运行",
         22 => "未确认系统配置恢复，请检查 NRPT、证书及代理例外",
         23 => "Windows 临时站点证书安装失败",
-        24 => "Windows 分域解析规则冲突或未生效",
+        31 => "Windows 缺少 DnsClient 分域解析命令，未修改系统",
+        32 => "无法读取 Windows 分域规则或 hosts，请检查 DNS 客户端服务及权限",
+        33 => "Windows 未能写入分域规则，已撤销本次变更，请检查本机策略和权限",
+        34 => "已有 DNS 安全策略要求验证或加密，已保留原策略",
         25 => "Windows 代理例外读写失败",
         26 => "管理员授权取消或无法启动，未重试",
         28 => "系统 DNS 未解析到 Charon，请检查现有 DNS 策略",
@@ -44,6 +47,23 @@ fn error(code: i32) -> String {
         _ => "Windows 接入进程异常结束",
     }
     .into()
+}
+
+fn session_error(code: i32, hosts: &[String]) -> String {
+    let domain = |base: i32| {
+        hosts
+            .get((code - base) as usize)
+            .map_or("站点", String::as_str)
+    };
+    match code {
+        35..=37 => format!("{} 已有同名 NRPT 规则，已保留原规则", domain(35)),
+        40..=42 => format!(
+            "{} 未解析到本地回环，已撤销接入。请检查 DNS 策略或 TUN 接管",
+            domain(40)
+        ),
+        50..=52 => format!("hosts 已有 {} 映射，已保留原映射", domain(50)),
+        _ => error(code),
+    }
 }
 
 async fn watch(
@@ -111,7 +131,7 @@ async fn watch(
     drop(writer);
     match timeout(Duration::from_secs(35), child.wait()).await {
         Ok(Ok(status)) if status.success() => result,
-        Ok(Ok(status)) => Err(error(status.code().unwrap_or(0))),
+        Ok(Ok(status)) => Err(session_error(status.code().unwrap_or(0), hosts)),
         _ => Err(error(22)),
     }
 }
@@ -147,6 +167,34 @@ impl DesktopSession {
 mod tests {
     use super::*;
     use charon_core::{WebZone, WebZones};
+    #[test]
+    #[ignore = "Windows hosted runner only"]
+    fn windows_browser_roundtrip_policy_preflight() {
+        // Mock NRPT responses, including a global VPN rule, with no writes.
+        let script = concat!(
+            include_str!("windows_dns.ps1"),
+            r#"
+function Get-DnsClientNrptRule { [pscustomobject]@{Namespace='.'} }
+function Get-DnsClientNrptPolicy([switch]$Effective) { $policy }
+function Add-DnsClientNrptRule { throw 'unexpected write' }
+function Remove-DnsClientNrptRule { throw 'unexpected removal' }
+$id = [guid]::NewGuid()
+$names = @('welcome.hub.xjtu.cn','openlife.hub.xjtu.cn')
+$policy = [pscustomobject]@{Namespace='.xjtu.cn'}
+if ((Test-CharonDns '127.0.0.2' $names $id) -ne 0) { exit 1 }
+$policy = [pscustomobject]@{Namespace='OpenLife.Hub.XJTU.CN.'}
+if ((Test-CharonDns '127.0.0.2' $names $id) -ne 36) { exit 2 }
+$policy = [pscustomobject]@{Namespace='.xjtu.cn'; DnsSecValidationRequired=$true}
+if ((Test-CharonDns '127.0.0.2' $names $id) -ne 34) { exit 3 }
+exit 0
+"#
+        );
+        let status = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .status()
+            .unwrap();
+        assert!(status.success(), "DNS policy checks failed: {status}");
+    }
     #[tokio::test]
     #[ignore = "isolated Windows runner only: modifies DNS and TLS trust"]
     async fn windows_browser_roundtrip() {

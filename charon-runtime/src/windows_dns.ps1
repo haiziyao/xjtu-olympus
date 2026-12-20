@@ -22,8 +22,8 @@ function Remove-CharonDns([string]$Address, [string[]]$Domains, [guid]$Token) {
     foreach ($rule in @(Get-DnsClientNrptRule)) {
         if ($rule.Comment -ne $tag) { continue }
         $name = [string](@($rule.Namespace)[0])
-        if (@($rule.Namespace).Count -ne 1 -or $name -notin $Domains -or
-            $rule.DisplayName -ne "Charon $name" -or
+        if (@($rule.Namespace).Count -ne 1 -or ($name.TrimEnd('.')) -notin $Domains -or
+            $rule.DisplayName -ne ("Charon " + $name.TrimEnd('.')) -or
             @($rule.NameServers).Count -ne 1 -or $Address -notin $rule.NameServers) {
             $failed += 'Changed NRPT rule retained'
             continue
@@ -35,47 +35,56 @@ function Remove-CharonDns([string]$Address, [string[]]$Domains, [guid]$Token) {
     if ($failed.Count) { throw ($failed -join '; ') }
 }
 
-function Install-CharonDns([string]$Address, [string[]]$Domains, [guid]$Token) {
+function Test-CharonDns([string]$Address, [string[]]$Domains, [guid]$Token) {
     $ErrorActionPreference = 'Stop'
-    $tag = Get-CharonDnsTag $Address $Domains $Token
-    # Check both local rules and effective policy (including group policy).
-    $rules = @(Get-DnsClientNrptRule) + @(Get-DnsClientNrptPolicy -Effective)
-    foreach ($rule in $rules) {
-        foreach ($ns in $rule.Namespace) {
-            $key = ([string]$ns).TrimEnd('.').ToLowerInvariant()
-            foreach ($domain in $Domains) {
-                if (!$key -or $key -eq $domain -or
-                    ($key.StartsWith('.') -and $domain.ToLowerInvariant().EndsWith($key))) {
-                    throw "Existing NRPT policy covers $domain"
-                }
+    $null = Get-CharonDnsTag $Address $Domains $Token
+    foreach ($cmd in 'Get-DnsClientNrptRule','Add-DnsClientNrptRule','Remove-DnsClientNrptRule') {
+        if (!(Get-Command $cmd -ErrorAction SilentlyContinue)) { return 31 }
+    }
+
+    # Do not replace entries in hosts. Existing exact mappings take precedence
+    # over NRPT. Check aliases too, without logging unrelated local names.
+    $file = Join-Path ([Environment]::SystemDirectory) 'drivers\etc\hosts'
+    if ([IO.File]::Exists($file)) {
+        foreach ($line in [IO.File]::ReadLines($file)) {
+            $fields = $line.Split('#')[0].Trim() -split '\s+'
+            foreach ($alias in @($fields | Select-Object -Skip 1)) {
+                $i = [array]::IndexOf($Domains,$alias.TrimEnd('.').ToLowerInvariant())
+                if ($i -ge 0) { return (50 + $i) }
             }
         }
     }
 
-    try {
-        foreach ($domain in $Domains) {
-            Add-DnsClientNrptRule -Namespace $domain -NameServers $Address -Comment $tag -DisplayName "Charon $domain" -Confirm:$false
-        }
-        # A domain policy can silently suppress all local NRPT settings.
-        for ($attempt = 0; $attempt -lt 20; $attempt++) {
-            $policy = @(Get-DnsClientNrptPolicy -Effective)
-            $ready = $true
+    $rules = @(Get-DnsClientNrptRule)
+    if (Get-Command Get-DnsClientNrptPolicy -ErrorAction SilentlyContinue) {
+        $rules += @(Get-DnsClientNrptPolicy -Effective)
+    }
+    foreach ($rule in $rules) {
+        foreach ($ns in $rule.Namespace) {
+            $key = ([string]$ns).Trim().TrimEnd('.').ToLowerInvariant()
+            $i = [array]::IndexOf($Domains,$key)
+            if ($i -ge 0) { return (35 + $i) }
+            # A suffix or root rule is not an exact collision. Keep it intact.
+            # Refuse to override required validation or encryption policies.
             foreach ($domain in $Domains) {
-                $found = @($policy | Where-Object { $domain -in $_.Namespace })
-                if ($found.Count -ne 1 -or @($found[0].NameServers).Count -ne 1 -or
-                    $Address -notin $found[0].NameServers) {
-                    $ready = $false
-                    break
+                if ((!$key -or ($key.StartsWith('.') -and $domain.EndsWith($key))) -and
+                    ($rule.DnsSecValidationRequired -or $rule.DnsSecQueryIPsecRequired -or
+                    $rule.DirectAccessQueryIPsecRequired -or $rule.DnsSecQueryIPsecEncryptionRequired)) {
+                    return 34
                 }
             }
-            if ($ready) { return }
-            Start-Sleep -Milliseconds 250
         }
-        throw 'Charon NRPT policy did not take effect'
-    } catch {
-        $reason = $_.Exception.Message
-        try { Remove-CharonDns $Address $Domains $Token }
-        catch { throw "$reason. DNS rollback failed: $($_.Exception.Message)" }
-        throw $reason
     }
+    return 0
+}
+
+function Install-CharonDns([string]$Address, [string[]]$Domains, [guid]$Token) {
+    $ErrorActionPreference = 'Stop'
+    $tag = Get-CharonDnsTag $Address $Domains $Token
+    foreach ($domain in $Domains) {
+        Add-DnsClientNrptRule -Namespace $domain -NameServers $Address -Comment $tag -DisplayName "Charon $domain" -Confirm:$false
+    }
+    # The non-elevated watchdog verifies system resolution for every name and
+    # pins the local HTTPS leaf. Effective-policy output varies across editions.
+    # The admin journal rolls back partial additions even on this function's error.
 }

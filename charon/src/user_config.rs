@@ -15,7 +15,7 @@ pub struct UserConfig {
     pub password: String,
     #[serde(default = "default_atlas_url")]
     pub atlas_url: String,
-    #[serde(default)]
+    #[serde(default = "proto::default_atlas_header")]
     pub atlas_secret: String,
     #[serde(default = "default_group")]
     pub group: String,
@@ -43,7 +43,7 @@ impl Default for UserConfig {
             username: String::new(),
             password: String::new(),
             atlas_url: default_atlas_url(),
-            atlas_secret: String::new(),
+            atlas_secret: proto::default_atlas_header(),
             group: default_group(),
             dns_zone: default_dns_zone(),
             autostart: false,

@@ -93,12 +93,10 @@ jobs:
           mkdir -p dist
           tar -czf "dist/Charon-$TARGET.tar.gz" LICENSE xjtu-login-core/THIRD_PARTY_NOTICES -C "target/$TARGET/$PROFILE" charon-app
 
-      - name: Archive Windows executable
+      - name: Build and verify Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "target/${env:TARGET}/${env:PROFILE}/charon-app.exe", "LICENSE", "xjtu-login-core/THIRD_PARTY_NOTICES" -DestinationPath "dist/Charon-${env:TARGET}.zip"
+        run: ./charon-app/scripts/package-windows.ps1 -Target $env:TARGET -Profile $env:PROFILE
 
       - uses: actions/upload-artifact@v4
         with:

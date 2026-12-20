@@ -13,36 +13,8 @@ use std::{
 };
 use tokio::{net::TcpListener, time::timeout};
 use xjtu_login_core::AccountContext;
-use zeroize::Zeroizing;
 
 pub const DEFAULT_ATLAS_URL: &str = "https://atlas.xjtu-launcher.cn";
-fn default_atlas_url() -> String {
-    DEFAULT_ATLAS_URL.to_owned()
-}
-
-// 不反序列化命令行配置中的账号密码。
-#[derive(serde::Deserialize, serde::Serialize)]
-struct Discovery {
-    #[serde(default = "default_atlas_url")]
-    atlas_url: String,
-    group: String,
-    dns_zone: String,
-    atlas_secret: String,
-}
-
-fn atlas(raw: &str) -> Result<AtlasClient, String> {
-    let config: Discovery = toml::from_str(raw).map_err(|_| "Atlas 配置格式不正确")?;
-    let secret = Zeroizing::new(config.atlas_secret);
-    if config.atlas_url.trim_end_matches('/') != DEFAULT_ATLAS_URL
-        || config.group != "prod"
-        || config.dns_zone != SUFFIX
-    {
-        return Err("请核对 Atlas 生产地址、分组和私有域".into());
-    }
-    AtlasClient::new(&config.atlas_url, &config.group, &secret)
-        .map_err(|_| "Atlas 客户端初始化失败".into())
-}
-
 #[path = "catalog.rs"]
 mod catalog;
 pub use catalog::{Catalog, Site, atlas_address, fetch_catalog, save_atlas};
@@ -173,17 +145,5 @@ mod tests {
         }
         let _ = check;
         send(DesktopSession::login("user", "test".into()));
-    }
-    #[test]
-    fn only_production_atlas_config_is_needed() {
-        let config = r#"atlas_url = "https://atlas.xjtu-launcher.cn"
-group = "prod"
-dns_zone = "hub.xjtu.cn"
-atlas_secret = "test"
-"#;
-        assert!(atlas(config).is_ok());
-        assert!(atlas(config.split_once('\n').unwrap().1).is_ok());
-        assert!(atlas(&config.replace("prod", "test")).is_err());
-        assert!(atlas(&config.replace("atlas.xjtu-launcher.cn", "example.org")).is_err());
     }
 }

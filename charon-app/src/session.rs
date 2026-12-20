@@ -287,8 +287,7 @@ pub async fn set_autostart(state: State<'_, AppState>, enabled: bool) -> Respons
 }
 
 #[tauri::command]
-pub async fn save_atlas(state: State<'_, AppState>, address: String, secret: String) -> Response {
-    let secret = Zeroizing::new(secret);
+pub async fn save_atlas(state: State<'_, AppState>, address: String) -> Response {
     let account = state.account.lock().await;
     require_user(&account)?;
     if state.probing.load(Ordering::Acquire)
@@ -300,7 +299,7 @@ pub async fn save_atlas(state: State<'_, AppState>, address: String, secret: Str
     {
         return Err("请先停止浏览器接入并等待检测完成，再修改 Atlas 地址".into());
     }
-    spawn_blocking(move || desktop::save_atlas(&address, &secret))
+    spawn_blocking(move || desktop::save_atlas(&address))
         .await
         .map_err(|_| "无法写入 Atlas 配置")??;
     preferences(&account, String::new()).await

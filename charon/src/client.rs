@@ -47,7 +47,10 @@ impl CharonClient {
         let atlas_url = Arc::new(RwLock::new(
             config.atlas_url.trim().trim_end_matches('/').to_string(),
         ));
-        let atlas_secret = Arc::new(RwLock::new(config.atlas_secret.trim().to_string()));
+        let atlas_secret = Arc::new(RwLock::new(match config.atlas_secret.trim() {
+            "" => proto::default_atlas_header(),
+            value => value.to_owned(),
+        }));
         Ok(Self {
             config,
             atlas_url,
@@ -78,7 +81,10 @@ impl CharonClient {
 
     /// 运行时热更新 Atlas 内部识别请求头值（`X-XJTU-Atlas-Secret`）
     pub async fn set_atlas_secret(&self, secret: &str) {
-        *self.atlas_secret.write().await = secret.trim().to_string();
+        *self.atlas_secret.write().await = match secret.trim() {
+            "" => proto::default_atlas_header(),
+            value => value.to_owned(),
+        };
         self.cache.invalidate_all().await;
     }
 

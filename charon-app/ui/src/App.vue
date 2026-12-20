@@ -68,7 +68,6 @@ const loginName = ref(""),
 const defaultUrl = "https://atlas.xjtu-launcher.cn",
   url = ref(defaultUrl),
   urlSaved = ref(defaultUrl),
-  key = ref(""),
   user = ref(""),
   password = ref(""),
   show = ref(false),
@@ -288,13 +287,7 @@ function saveUrl() {
     )
       throw 0;
     const address = a.href.replace(/\/$/, "");
-    if (address !== defaultUrl && !key.value.trim())
-      return notify("请为自定义地址填写独立的 Atlas 密钥");
-    void account("save_atlas", {
-      address,
-      secret: key.value,
-    });
-    key.value = "";
+    void account("save_atlas", { address });
   } catch {
     notify("请输入有效的 HTTPS 服务地址");
   }
@@ -419,7 +412,6 @@ function toggleRefresh() {
 function changeSetting(n: number) {
   confirming.value = false;
   password.value = "";
-  key.value = "";
   show.value = false;
   section.value = n;
 }
@@ -430,7 +422,6 @@ function navigate(i: number) {
 }
 async function background() {
   password.value = "";
-  key.value = "";
   show.value = false;
   try {
     await invoke("enter_service");
@@ -822,21 +813,11 @@ onUnmounted(() => {
           <div v-else-if="section === 1" class="card form">
             <h2><Server />Atlas 服务发现</h2>
             <p>当前地址　{{ urlSaved }}</p>
-            <b>服务地址</b><input v-model="url" /><b>服务密钥</b
-            ><input
-              type="password"
-              v-model="key"
-              autocomplete="new-password"
-              placeholder="自定义地址需独立密钥"
-            />
-            <p>更换服务地址时需要独立的密钥，原密钥不会发送到新地址。</p>
+            <b>服务地址</b><input v-model="url" />
             <div class="actions">
               <button
                 class="btn"
-                @click="
-                  url = defaultUrl;
-                  key = '';
-                "
+                @click="url = defaultUrl"
               >
                 恢复默认地址</button
               ><button

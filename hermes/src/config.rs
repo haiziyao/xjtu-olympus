@@ -11,6 +11,7 @@ pub struct HermesConfig {
     pub group: String,
     pub node_id: String,
     pub atlas_url: String,
+    #[serde(default = "proto::default_atlas_header")]
     pub atlas_secret: String,
     #[serde(default = "default_heartbeat_interval")]
     pub heartbeat_interval: u64,

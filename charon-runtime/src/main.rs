@@ -8,7 +8,6 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(serde::Deserialize)]
 struct Settings {
     atlas_url: Option<String>,
-    atlas_secret: String,
     group: String,
     dns_zone: String,
     username: String,
@@ -28,9 +27,8 @@ fn config() -> Result<(AtlasClient, AccountContext)> {
     {
         return Err("请核对 Atlas 地址和私有域".into());
     }
-    let secret = Zeroizing::new(cfg.atlas_secret);
     Ok((
-        AtlasClient::new(url, &cfg.group, &secret)?,
+        AtlasClient::new(url, &cfg.group)?,
         AccountContext::new(Account::new(&cfg.username, cfg.password)?)?,
     ))
 }

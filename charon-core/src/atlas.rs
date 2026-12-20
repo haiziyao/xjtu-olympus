@@ -9,7 +9,7 @@ use std::{
 
 use reqwest::{
     Client, StatusCode, Url,
-    header::{ETAG, HeaderValue, IF_NONE_MATCH},
+    header::{ETAG, IF_NONE_MATCH},
     redirect,
 };
 use serde::Deserialize;
@@ -37,7 +37,6 @@ pub struct AtlasClient {
     client: Client,
     url: Url,
     group: String,
-    secret: HeaderValue,
 }
 
 fn valid_label(s: &str) -> bool {
@@ -49,7 +48,7 @@ fn valid_label(s: &str) -> bool {
 
 impl AtlasClient {
     /// 接受 HTTPS 基地址（可带路径前缀）或本机回环 IP 的 HTTP 测试地址。
-    pub fn new(base: &str, group: &str, secret: &str) -> io::Result<Self> {
+    pub fn new(base: &str, group: &str) -> io::Result<Self> {
         let invalid = || io::Error::new(ErrorKind::InvalidInput, "Atlas 配置无效");
         let mut url = Url::parse(base).map_err(|_| invalid())?;
         let local = url
@@ -62,8 +61,6 @@ impl AtlasClient {
             || url.query().is_some()
             || url.fragment().is_some()
             || !valid_label(group)
-            || secret.trim().is_empty()
-            || !secret.bytes().all(|b| (0x20..=0x7e).contains(&b))
         {
             return Err(invalid());
         }
@@ -73,20 +70,13 @@ impl AtlasClient {
             .pop_if_empty()
             .extend(["api", "v1", "nodes"]);
         url.query_pairs_mut().append_pair("group", &group);
-        let mut secret = HeaderValue::from_str(secret.trim()).map_err(|_| invalid())?;
-        secret.set_sensitive(true);
         let client = Client::builder()
             .no_proxy()
             .redirect(redirect::Policy::none())
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|_| io::Error::other("Atlas 客户端初始化失败"))?;
-        Ok(Self {
-            client,
-            url,
-            group,
-            secret,
-        })
+        Ok(Self { client, url, group })
     }
 
     /// 条件查询。仅在已有 ETag 且收到 304 时返回 None，错误不能视为空目录。
@@ -94,7 +84,7 @@ impl AtlasClient {
         let mut request = self
             .client
             .get(self.url.clone())
-            .header("X-XJTU-Atlas-Secret", self.secret.clone());
+            .header(proto::HEADER_ATLAS_SECRET, proto::HEADER_ATLAS_SECRET);
         if let Some(tag) = etag {
             request = request.header(IF_NONE_MATCH, tag);
         }

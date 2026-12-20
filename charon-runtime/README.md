@@ -16,8 +16,8 @@
 
 ## 准备配置
 
-从当前用户的
-`~/.config/xjtu-olympus/charon.toml` 读取 atlas_url、atlas_secret、group、
+命令行验收程序自动添加固定的 Atlas 识别头，从当前用户的
+`~/.config/xjtu-olympus/charon.toml` 读取 atlas_url、group、
 dns_zone、username 和 password。不要将此文件放入仓库。
 当前验收面向 atlas.xjtu-launcher.cn 和 hub.xjtu.cn。
 
@@ -39,7 +39,7 @@ cargo run -p charon-runtime -- --check
 
 - 在 macOS 上运行 `charon-core/examples/atlas-macos.command`。先退出旧模拟服务。脚本依赖已有的分域配置和 Wi-Fi，要求一次 sudo。先自检，再在终端输入 yes，才会添加临时 SSL 信任和这次列出的精确域名代理例外。
 - 访问 https://welcome.hub.xjtu.cn/ 、https://chat.hub.xjtu.cn/ 和 https://openlife.hub.xjtu.cn/ 。不需要独立浏览器或手填端口。
-- 按 Ctrl+C 退出。若异常中断，下一次启动先尝试恢复，或运行 `charon-core/examples/atlas-macos.command --recover` 只做恢复。恢复记录在 /private/var/db/charon-openlife，包含本次添加的地址、开机标识、公开证书和例外，不保存 TLS 私钥、学校密码或 Atlas 密钥。旧版无记录的资源不会自动接管。
+- 按 Ctrl+C 退出。若异常中断，下一次启动先尝试恢复，或运行 `charon-core/examples/atlas-macos.command --recover` 只做恢复。恢复记录在 /private/var/db/charon-openlife，包含本次添加的地址、开机标识、公开证书和例外，不保存 TLS 私钥或学校密码。旧版无记录的资源不会自动接管。
 
 ## 路由与限制
 

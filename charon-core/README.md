@@ -161,7 +161,7 @@ HTML 后可依次指定 DNS 端口、HTTPS 端口及新建的公开 DER 文件�
 ## Atlas 服务发现
 
 启用 `atlas` 后，`charon_core::atlas::AtlasClient::fetch` 按分组获取健康 HTTP(S) 实例。
-传入上一次的 ETag 时，304 返回 `Ok(None)`。客户端不追随重定向，不将共享密钥发给上游。
+传入上一次的 ETag 时，304 返回 `Ok(None)`。客户端自动使用协议常量发送固定识别头 `X-XJTU-Atlas-Secret: X-XJTU-Atlas-Secret`。该标记仅用于请求筛选，不能证明调用者身份。客户端不跟随重定向。
 `DnsResponder::live` 在查询时读取调用方提供的快照。
 `WebProxy::with_forwarder` 校验域名及 SNI 后将请求交给异步处理器。
 调用方负责端点范围、快照过期和通道选择。工作区的 charon-runtime 展示了接入方式。

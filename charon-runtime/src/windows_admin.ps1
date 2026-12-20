@@ -30,6 +30,9 @@ try {
     $store.Open('ReadWrite')
     Undo-Session
     if ($stop.WaitOne(0) -or $owner.HasExited) { exit 0 }
+    $code = 32
+    $check = Test-CharonDns -Address $address -Domains $domains -Token $token
+    if ($check -ne 0) { $code = $check; throw 'DNS preflight failed' }
     $code = 23
     $leaf = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($der))
     $basic = @($leaf.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' })
@@ -41,7 +44,7 @@ try {
     Set-ItemProperty -Path $journal -Name Session -Value $record -Type String
     $owned = $true
     $store.Add($leaf)
-    $code = 24
+    $code = 33
     Install-CharonDns -Address $address -Domains $domains -Token $token
     [void]$ready.Set()
     $code = 0

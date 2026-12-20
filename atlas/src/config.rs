@@ -63,7 +63,7 @@ fn default_evict_interval() -> u64 {
 }
 
 fn default_atlas_secret() -> String{
-    "X-XJTU-Atlas-Secret".to_string()
+    proto::default_atlas_header()
 }
 
 fn default_web_username() -> String {

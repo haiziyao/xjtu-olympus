@@ -7,7 +7,7 @@
 配置目录为当前用户的 `.config/xjtu-olympus`（Windows 从 USERPROFILE 起算）。
 
 - 选择「记住账号和密码」后，成功登录才写入 `charon-account.toml`。这是明文文件，包含账号、密码和自动登录选择。Mac 与 Linux 权限为 0600，Windows 使用个人配置目录继承的权限。不要同步、分享或提交该文件。取消记住并保存会清除文件里的账号、密码，退出登录会删除该文件。不会自动读取或删除旧钥匙串条目。
-- 默认 Atlas 优先使用设置中保存的服务密钥（desktop-default-atlas.toml），未保存时读取已有 `charon.toml` 的 atlas_secret、group、dns_zone 和可选 atlas_url。应用不会使用其中的 CLI 登录密码。设置中的自定义 HTTPS 地址和独立密钥保存到 `desktop-atlas.toml`，也是本地明文配置。恢复默认只删除覆盖文件。
+- 内置默认 Atlas 地址，所有目录请求自动携带固定协议识别头。设置中的自定义 HTTPS 地址保存在 `desktop-atlas.toml`。恢复默认只删除地址覆盖文件。桌面端忽略旧版的 Atlas 密钥及 CLI 配置。
 - 自启动和自动登录互相独立。开机时自动登录成功会进入服务模式，不会自动请求管理员权限。
 
 ## 浏览器接入
@@ -22,7 +22,7 @@ macOS 手动点击「启动接入」会请求一次管理员授权。辅助代�
 
 ## Windows x64 验收
 
-在 GitHub Actions 的 Charon Desktop 构建页下载 Windows x64 产物，解压后打开 `charon-app.exe`。需要 WebView2 Runtime 和 Windows PowerShell 5.1。首次登录后，若没有旧配置，在设置的 Atlas 服务发现中填写服务密钥并保存。构建产物不含生产密钥、账号或密码。
+在 GitHub Actions 的 Charon Desktop 构建页下载 Windows x64 产物，解压后打开 `charon-app.exe`。需要 WebView2 Runtime 和 Windows PowerShell 5.1。首次登录后可以直接检测服务，无需配置 Atlas。构建产物不含个人账号或密码。
 
 1. 在概览页检测服务，确认 Atlas 返回受支持的站点。点击「启动接入」后仅请求一次管理员授权。授权窗口的程序名为 Windows PowerShell。取消后不会重试。
 2. 在日常浏览器访问 <https://openlife.hub.xjtu.cn/>，查看日志中记录的直连或 WebVPN 路线。验证普通网站仍然走原有网络。进入服务模式后从托盘恢复窗口。

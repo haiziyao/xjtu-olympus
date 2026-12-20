@@ -25,12 +25,14 @@ try {
     Install-CharonProxy -Domains $domains -StatePath $state
     $code = 28
     foreach ($name in $domains) {
+        $code = 40 + [array]::IndexOf($domains,$name)
         $ok = $false
-        for ($i=0; $i -lt 10; $i++) {
+        for ($i=0; $i -lt 20; $i++) {
             try {
                 $ips = @([Net.Dns]::GetHostAddresses($name))
                 if ($ips.Count -eq 1 -and $ips[0].ToString() -eq $address) { $ok = $true; break }
             } catch {}
+            if ($read.IsCompleted -or $admin.HasExited) { throw 'Stopped' }
             Start-Sleep -Milliseconds 300
         }
         if (!$ok) { throw 'DNS check failed' }

@@ -12,13 +12,14 @@ include = ["LICENSE", "src/**", "tests/*.rs", "examples/openlife.rs", "Cargo.tom
 name = "charon_core"
 
 [features]
-atlas = ["dep:reqwest", "dep:serde", "dep:serde_json", "dep:tokio", "tokio/time"]
+atlas = ["dep:proto", "dep:reqwest", "dep:serde", "dep:serde_json", "dep:tokio", "tokio/time"]
 dns = ["dep:hickory-proto"]
 dns-server = ["dns", "dep:tokio"]
 proxy = ["dep:axum", "dep:hyper", "dep:hyper-util", "dep:tokio", "tokio/time"]
 https = ["proxy", "dep:rustls", "dep:tokio-rustls", "hyper/server", "hyper-util/service", "tokio/sync"]
 
 [dependencies]
+proto = { workspace = true, optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls","json"], optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }

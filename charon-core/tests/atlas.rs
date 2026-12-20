@@ -23,15 +23,12 @@ async fn mock(replies: Vec<String>) -> (AtlasClient, tokio::task::JoinHandle<Vec
             while !buf.ends_with(b"\r\n\r\n") {
                 buf.push(socket.read_u8().await.unwrap());
             }
-            requests.push(String::from_utf8(buf).unwrap().to_lowercase());
+            requests.push(String::from_utf8(buf).unwrap());
             socket.write_all(response.as_bytes()).await.unwrap();
         }
         requests
     });
-    (
-        AtlasClient::new(&url, "Test", "sample-secret").unwrap(),
-        task,
-    )
+    (AtlasClient::new(&url, "Test").unwrap(), task)
 }
 
 #[tokio::test]
@@ -61,8 +58,15 @@ async fn filters_group_health_protocol_and_revalidates() {
     assert_eq!(snap.etag.as_deref(), Some("\"rev1\""));
     assert!(client.fetch(snap.etag.as_deref()).await.unwrap().is_none());
     let requests = log.await.unwrap();
-    assert!(requests[0].starts_with("get /prefix/api/v1/nodes?group=test "));
-    assert!(requests[0].contains("x-xjtu-atlas-secret: sample-secret"));
+    assert!(requests[0].starts_with("GET /prefix/api/v1/nodes?group=test "));
+    for request in &requests {
+        let mut values = request
+            .lines()
+            .filter_map(|line| line.split_once(": "))
+            .filter(|(name, _)| name.eq_ignore_ascii_case(proto::HEADER_ATLAS_SECRET));
+        assert_eq!(values.next().map(|(_, v)| v), Some("X-XJTU-Atlas-Secret"));
+        assert!(values.next().is_none());
+    }
     assert!(requests[1].contains("if-none-match: \"rev1\""));
 }
 
@@ -92,7 +96,7 @@ fn rejects_unsafe_configuration() {
         "https://user@example.com",
         "https://example.com?secret=test",
     ] {
-        assert!(AtlasClient::new(url, "test", "secret").is_err());
+        assert!(AtlasClient::new(url, "test").is_err());
     }
-    assert!(AtlasClient::new("https://example.com", "test", "x\ny").is_err());
+    assert!(AtlasClient::new("https://example.com", "bad\ngroup").is_err());
 }
