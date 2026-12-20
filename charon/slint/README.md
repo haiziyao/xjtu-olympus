@@ -7,7 +7,7 @@
 
 [![MIT + NO CLAUDE](https://img.shields.io/badge/License-MITNC--1.0-b31b1b)](LICENSE)
 
-日常使用请打开 [Charon 桌面应用](../charon-app/README.md)。本目录保留 Slint 客户端，供独立调试登录、站点检测和日志。命令行工具附带的 `charon-gui` 则属于 [Charon CLI](../charon/README.md)。
+日常使用请打开 [Charon 桌面应用](../app/README.md)。本目录保留 Slint 客户端，供独立调试登录、站点检测和日志。命令行工具附带的 `charon-gui` 则属于 [Charon CLI](../cli/README.md)。
 
 ## 运行 Slint 客户端
 
@@ -15,13 +15,13 @@
 
 - `cargo run -p charon-desktop` 打开登录页。手动输入校园账号，不自动读取配置中的登录凭据。需要短信、验证码或身份选择时会显示提示，尚未实现交互挑战。
 - `cargo run -p charon-desktop -- --preview` 在独立的演示模式查看样例请求，预览数据不写入真实日志。设置页可切回登录。
-- `bash charon-desktop/scripts/package-macos.sh debug` 生成 `target/desktop/Charon.app`。本机 ad-hoc 签名仅供开发测试。[Charon Desktop 工作流](../.github/workflows/charon-desktop.yml) 构建的是 Tauri 桌面应用。
+- `bash charon/slint/scripts/package-macos.sh debug` 生成 `target/desktop/Charon.app`。本机 ad-hoc 签名仅供开发测试。[Charon Desktop 工作流](../../.github/workflows/charon-desktop.yml) 构建的是 Tauri 桌面应用。
 
 ## 连接与日志
 
-登录通过 [Login Core](../xjtu-login-core/README.md) 建立 WebVPN 会话。成功后清除上下文保存的密码。概览页通过 [DesktopSession](../charon-runtime/src/desktop.rs) 检测三个站点的首页和只读 API。关闭应用会结束桌面会话。
+登录通过 [Login Core](../../xjtu-login-core/README.md) 建立 WebVPN 会话。成功后清除上下文保存的密码。概览页通过 [DesktopSession](../runtime/src/desktop.rs) 检测三个站点的首页和只读 API。关闭应用会结束桌面会话。
 
-桌面端不自动创建系统 DNS 规则、申请提权或安装证书。浏览器接入仍需单独运行 [macOS 监督脚本](../charon-core/examples/atlas-macos.command)，其凭据和生命周期与桌面登录分离。仅能读取开启结构化归档的运行时产生的浏览器日志。退出桌面账号不会停止该服务。
+桌面端不自动创建系统 DNS 规则、申请提权或安装证书。浏览器接入仍需单独运行 [macOS 监督脚本](../core/examples/atlas-macos.command)，其凭据和生命周期与桌面登录分离。仅能读取开启结构化归档的运行时产生的浏览器日志。退出桌面账号不会停止该服务。
 
 请求日志页支持按域名、IP、路径、通道和错误筛选，点击行显示详情并可复制。每 2 秒读取一次本机日志，最近 2,000 条按请求时间展示。桌面服务检测使用日志根目录下的 Checks 子目录，与浏览器转发分开写入。日志属于当前操作系统用户，不按校园账号区分，含内网目标地址。导出为 Exports 目录下的 JSONL，清理需再次确认，不会删除已导出的文件。
 

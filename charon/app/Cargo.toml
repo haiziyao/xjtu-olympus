@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 toml.workspace = true
 tempfile = "3"
-charon-runtime = { path = "../charon-runtime" }
+charon-runtime = { path = "../runtime" }
 tauri = {version="2.12.4",features= ["tray-icon", "custom-protocol"] }
 tokio.workspace = true
 serde.workspace = true

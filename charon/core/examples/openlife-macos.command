@@ -1,6 +1,6 @@
 #!/bin/zsh
 set -eu
-cd "${0:A:h}/../.."
+cd "${0:A:h}/../../.."
 export PATH="$HOME/.cargo/bin:$PATH"
 html="../XJTU-Launcher/tools/orangepi-welcome/index.html"
 test -f "$html" || { echo "找不到 $html"; exit 1; }
@@ -12,4 +12,4 @@ case "${1:-}" in
   --system-integration) echo "临时信任 openlife.hub.xjtu.cn 的证书并为该域名追加 Wi-Fi 代理例外，按 Ctrl+C 停止。" ;;
   *) exit 2 ;;
 esac
-exec /usr/bin/sudo /usr/bin/python3 -IBu charon-core/examples/openlife_macos.py "$html" "$@"
+exec /usr/bin/sudo /usr/bin/python3 -IBu charon/core/examples/openlife_macos.py "$html" "$@"

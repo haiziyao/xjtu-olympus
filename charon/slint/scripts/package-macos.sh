@@ -8,7 +8,7 @@ usage() {
 }
 
 [[ $# -le 2 ]] || usage
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 profile=${1:-release}
 arch=${2:-${CARGO_BUILD_TARGET:-}}
 build=(cargo build --package charon-desktop --bin charon-desktop --target-dir target)
@@ -23,9 +23,9 @@ case "$arch" in
     *) usage ;;
 esac
 
-icon=charon-desktop/ui/day.png
+icon=charon/slint/ui/day.png
 [[ -f $icon ]] || { echo "Missing $icon" >&2; exit 1; }
-version=$(awk -F '"' '/^version *= *"/ {print $2; exit}' charon-desktop/Cargo.toml)
+version=$(awk -F '"' '/^version *= *"/ {print $2; exit}' charon/slint/Cargo.toml)
 version=${version%%[-+]*}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected a numeric package version" >&2; exit 1; }
 

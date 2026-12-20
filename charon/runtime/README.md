@@ -7,7 +7,7 @@
 
 [![MIT + NO CLAUDE](https://img.shields.io/badge/License-MITNC--1.0-b31b1b)](LICENSE)
 
-[桌面应用](../charon-app/README.md) 通过 `DesktopSession` 使用校园会话与服务目录。运行时从 [Charon Core](../charon-core/README.md) 取得 Atlas 客户端与本地转发能力，通过 [Login Core](../xjtu-login-core/README.md) 管理认证。独立检查命令与桌面端共用这些组件。
+[桌面应用](../app/README.md) 通过 `DesktopSession` 使用校园会话与服务目录。运行时从 [Charon Core](../core/README.md) 取得 Atlas 客户端与本地转发能力，通过 [Login Core](../../xjtu-login-core/README.md) 管理认证。独立检查命令与桌面端共用这些组件。
 
 ## 选择检查方式
 
@@ -15,7 +15,7 @@
 |---|---|---|
 | Atlas 上报了哪些服务 | [服务目录](src/catalog.rs) | 读取目录与实例数，不访问各站点 |
 | 从当前电脑能否取得页面 | 本文的 `--check` | 临时回环端口、TLS、转发与首页响应 |
-| 首页和数据接口能否同时访问 | [桌面应用](../charon-app/README.md) → 概览 → 重新检测 | 每站点请求首页和一个只读 API |
+| 首页和数据接口能否同时访问 | [桌面应用](../app/README.md) → 概览 → 重新检测 | 每站点请求首页和一个只读 API |
 | 浏览器是否已使用 Charon | 桌面应用 → 启动接入 | 完成系统授权和自检后，用浏览器访问目标域名并查看请求日志 |
 
 只有「启动接入」需要授权更改系统设置。命令行检查和桌面端「重新检测」都通过临时回环端口访问站点。
@@ -76,8 +76,8 @@ cargo run -p charon-runtime -- --check
 ## macOS 独立脚本与恢复
 
 
-- 在 macOS 上运行 `charon-core/examples/atlas-macos.command`。先退出旧模拟服务。脚本依赖已有的分域配置和 Wi-Fi，要求一次 sudo。先自检，再在终端输入 yes，才会添加临时 SSL 信任和这次列出的精确域名代理例外。
+- 在 macOS 上运行 `charon/core/examples/atlas-macos.command`。先退出旧模拟服务。脚本依赖已有的分域配置和 Wi-Fi，要求一次 sudo。先自检，再在终端输入 yes，才会添加临时 SSL 信任和这次列出的精确域名代理例外。
 - 访问 https://welcome.hub.xjtu.cn/ 、https://chat.hub.xjtu.cn/ 和 https://openlife.hub.xjtu.cn/ 。不需要独立浏览器或手填端口。
-- 按 Ctrl+C 退出。若异常中断，下一次启动先尝试恢复，或运行 `charon-core/examples/atlas-macos.command --recover` 只做恢复。恢复记录在 /private/var/db/charon-openlife，包含本次添加的地址、开机标识、公开证书和例外，不保存 TLS 私钥、学校密码或 Atlas 密钥。旧版无记录的资源不会自动接管。
+- 按 Ctrl+C 退出。若异常中断，下一次启动先尝试恢复，或运行 `charon/core/examples/atlas-macos.command --recover` 只做恢复。恢复记录在 /private/var/db/charon-openlife，包含本次添加的地址、开机标识、公开证书和例外，不保存 TLS 私钥、学校密码或 Atlas 密钥。旧版无记录的资源不会自动接管。
 
-[桌面应用](../charon-app/README.md) · [Charon Core](../charon-core/README.md) · [Atlas](../atlas/README.md) · [Olympus](../README.md)
+[桌面应用](../app/README.md) · [Charon Core](../core/README.md) · [Atlas](../../atlas/README.md) · [Olympus](../../README.md)

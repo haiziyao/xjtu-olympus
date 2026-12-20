@@ -31,8 +31,8 @@ cargo run -p atlas -- --config atlas/atlas.local.toml
 | 要确认什么 | 查看哪里 |
 |---|---|
 | 节点是否还在续租 | 面板中该节点的分组、最近一次心跳和 IP |
-| 服务是否有健康实例 | [路由查询](../charon/README.md#查询一项已注册的服务)，明确传入节点上报时使用的分组 |
-| 当前电脑能否访问首页和数据接口 | [Charon 桌面应用](../charon-app/README.md#第一次接入) 的「重新检测」 |
+| 服务是否有健康实例 | [路由查询](../charon/cli/README.md#查询一项已注册的服务)，明确传入节点上报时使用的分组 |
+| 当前电脑能否访问首页和数据接口 | [Charon 桌面应用](../charon/app/README.md#第一次接入) 的「重新检测」 |
 
 [Hermes 模板](../hermes/hermes.example.toml) 使用 `test`，桌面端查询 `prod`。同名服务在不同组里有各自的实例列表。
 

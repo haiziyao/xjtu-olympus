@@ -1,7 +1,11 @@
 /target
-Cargo.lock
+!/Cargo.lock
 .DS_Store
 *.swp
 *.swo
 .env
 *.local.toml
+
+/dist/
+__pycache__/
+*.pyc

@@ -60,7 +60,7 @@ Charon 让你在常用浏览器里打开校内服务。以 OpenLife 为例，在
 |---|---|
 | 登录提示验证码、二次验证或身份选择 | 当前桌面登录只显示挑战提示，尚不能在窗口里完成这些验证。 |
 | 登录成功，目录加载失败 | 检查 Atlas 地址、网络和目录服务状态。 |
-| 管理员能看到节点，桌面端找不到站点 | 桌面端查询 `prod` 组。请核对上报分组、服务名、健康状态和地址范围，详见[运行时](../charon-runtime/README.md#哪些站点能接入)。 |
+| 管理员能看到节点，桌面端找不到站点 | 桌面端查询 `prod` 组。请核对上报分组、服务名、健康状态和地址范围，详见[运行时](../runtime/README.md#哪些站点能接入)。 |
 | 检测成功，浏览器打不开 | 确认概览显示「浏览器已接入」。如果请求日志里没有该域名，检查浏览器安全 DNS、系统代理、PAC、TUN 或企业策略是否接管了请求。 |
 | 新上线的站点仍不能访问 | 重新检测目录。如果站点不在本次授权范围内，停止接入后再启动，核对新的授权范围。 |
 | 只能看到最近的请求 | 「清空视图」只隐藏此前记录。在「请求日志 → 查看归档」查历史。「设置 → 日志管理」中的删除操作会删除日志文件和备份。 |
@@ -80,20 +80,20 @@ macOS 和 Linux 的配置目录为 `~/.config/xjtu-olympus/`，Windows 为 `%USE
 
 ## 从源码构建
 
-桌面端使用 Tauri 2、Vue 3、TypeScript 和 Rust。使用现成构建包可直接启动应用。各平台的构建目标与依赖见 [Charon Desktop 工作流](../.github/workflows/charon-desktop.yml)。
+桌面端使用 Tauri 2、Vue 3、TypeScript 和 Rust。使用现成构建包可直接启动应用。各平台的构建目标与依赖见 [Charon Desktop 工作流](../../.github/workflows/charon-desktop.yml)。
 
 macOS 需要 Rust、Node.js、npm 和 Xcode 命令行工具。从仓库根目录运行以下命令，脚本会构建前端并生成本机临时签名的应用。
 
 ```sh
-bash charon-app/scripts/package-macos.sh debug
+bash charon/app/scripts/package-macos.sh debug
 open target/desktop/Charon.app
 ```
 
 在 Windows、Linux 上构建，或在任一平台单独运行 Rust 测试前，先生成 Tauri 所需的前端资源。
 
 ```sh
-npm ci --prefix charon-app/ui
-npm run build --prefix charon-app/ui
+npm ci --prefix charon/app/ui
+npm run build --prefix charon/app/ui
 cargo test -p charon-app
 ```
 
@@ -103,13 +103,13 @@ cargo test -p charon-app
 
 ```powershell
 cargo build --release -p charon-app --bin charon-app --target x86_64-pc-windows-msvc
-.\charon-app\scripts\package-windows.ps1 -Profile release
+.\charon\app\scripts\package-windows.ps1 -Profile release
 ```
 
 安装包位于 `dist/Charon-Windows-x64-Setup.exe`。安装应用和启动浏览器接入是分开的操作，后者会请求管理员授权。
 
 ### Linux x64
 
-按[工作流中的 Linux 依赖清单](../.github/workflows/charon-desktop.yml)准备 GTK、WebKitGTK 和托盘支持库。在 Linux x64 主机执行 `cargo build --release -p charon-app --bin charon-app`，启动 `target/release/charon-app`。
+按[工作流中的 Linux 依赖清单](../../.github/workflows/charon-desktop.yml)准备 GTK、WebKitGTK 和托盘支持库。在 Linux x64 主机执行 `cargo build --release -p charon-app --bin charon-app`，启动 `target/release/charon-app`。
 
-[Olympus](../README.md) · [运行时与日志](../charon-runtime/README.md) · [客户端架构](../docs/04-charon-design.md)
+[Olympus](../../README.md) · [运行时与日志](../runtime/README.md) · [客户端架构](../../docs/04-charon-design.md)

@@ -1,8 +1,7 @@
 name: Charon Desktop
 
 on:
-  push:
-    branches: [codex/charon-windows]
+  workflow_call:
   workflow_dispatch:
     inputs:
       profile:
@@ -23,26 +22,34 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.event_name == 'push' && '[{"os":"windows-latest","target":"x86_64-pc-windows-msvc"}]' || '[{"os":"macos-latest","target":"aarch64-apple-darwin"},{"os":"macos-latest","target":"x86_64-apple-darwin"},{"os":"windows-latest","target":"x86_64-pc-windows-msvc"},{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"}]') }}
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
     env:
       PROFILE: ${{ inputs.profile || 'release' }}
       TARGET: ${{ matrix.target }}
       CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '26'
           cache: npm
-          cache-dependency-path: charon-app/ui/package-lock.json
+          cache-dependency-path: charon/app/ui/package-lock.json
 
       - name: Build Vue frontend for Tauri
         run: |
-          npm ci --prefix charon-app/ui --replace-registry-host=always
-          npm run build --prefix charon-app/ui
+          npm ci --prefix charon/app/ui --replace-registry-host=always
+          npm run build --prefix charon/app/ui
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -56,21 +63,22 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-${{ matrix.target }}
+
       - name: Build and archive macOS app
         if: runner.os == 'macOS'
         run: |
-          CHARON_UI_BUILT=1 bash charon-app/scripts/package-macos.sh "$PROFILE" "$TARGET"
+          CHARON_UI_BUILT=1 bash charon/app/scripts/package-macos.sh "$PROFILE" "$TARGET"
           mkdir -p dist
           ditto -c -k --keepParent target/desktop/Charon.app "dist/Charon-$TARGET.zip"
-
-      - uses: Swatinem/rust-cache@v2
-        if: runner.os == 'Windows'
 
       - name: Build Windows or Linux executable
         if: runner.os != 'macOS'
         shell: bash
         run: |
-          args=(--package charon-app --bin charon-app --target "$TARGET")
+          args=(--locked --package charon-app --bin charon-app --target "$TARGET")
           if [[ "$PROFILE" == release ]]; then args+=(--release); fi
           cargo build "${args[@]}"
 
@@ -96,10 +104,11 @@ jobs:
       - name: Build and verify Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./charon-app/scripts/package-windows.ps1 -Target $env:TARGET -Profile $env:PROFILE
+        run: ./charon/app/scripts/package-windows.ps1 -Target $env:TARGET -Profile $env:PROFILE
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: charon-app-${{ matrix.target }}-${{ inputs.profile || 'release' }}
+          retention-days: 14
           path: dist/*
           if-no-files-found: error

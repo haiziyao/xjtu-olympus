@@ -1,7 +1,9 @@
 #![deny(unsafe_code)]
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[path = "../../shared/autostart.rs"]
 mod autostart;
+#[path = "../../shared/credentials.rs"]
 mod credentials;
 use credentials::Mode;
 

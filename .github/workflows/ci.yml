@@ -2,15 +2,23 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
+    branches: [dev, main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: olympus-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   check:
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -19,20 +27,20 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '26'
           cache: npm
-          cache-dependency-path: charon-app/ui/package-lock.json
+          cache-dependency-path: charon/app/ui/package-lock.json
 
       - name: Build Charon frontend
         run: |
-          npm ci --prefix charon-app/ui --replace-registry-host=always
-          npm run build --prefix charon-app/ui
+          npm ci --prefix charon/app/ui --replace-registry-host=always
+          npm run build --prefix charon/app/ui
 
       - name: Install Linux GUI build dependencies
         if: runner.os == 'Linux'
@@ -62,10 +70,38 @@ jobs:
           key: ${{ runner.os }}
 
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Run clippy (headless workspace)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run clippy (charon GUI)
-        run: cargo clippy -p charon --features gui --all-targets -- -D warnings
+        run: cargo clippy --locked -p charon --features gui --all-targets -- -D warnings
+
+  packages:
+    if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
+    uses: ./.github/workflows/charon-desktop.yml
+
+  promote:
+    name: Fast-forward main
+    needs: [check, packages]
+    if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Promote only the tested dev tip
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main refs/heads/dev:refs/remotes/origin/dev
+          test "$(git rev-parse origin/dev)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor origin/main "$GITHUB_SHA" || {
+            echo "::error::Merge the latest main into dev before promotion."
+            exit 1
+          }
+          git push origin "$GITHUB_SHA:refs/heads/main"

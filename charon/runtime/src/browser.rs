@@ -29,7 +29,7 @@ end run"#;
 
 fn helper() -> String {
     // Embed at build time. Do not run a mutable user-supplied script as root.
-    let shared = include_str!("../../charon-core/examples/openlife_macos.py");
+    let shared = include_str!("../../core/examples/openlife_macos.py");
     let (imports, body) = shared.split_once("sys.path.append").unwrap();
     let (_, functions) = body
         .split_once("from macos_recovery import locked")
@@ -37,8 +37,8 @@ fn helper() -> String {
     let (functions, _) = functions.split_once("def supervise(").unwrap();
     [
         imports,
-        include_str!("../../charon-core/examples/macos_recovery.py"),
-        include_str!("../../charon-core/examples/macos_bypass.py"),
+        include_str!("../../core/examples/macos_recovery.py"),
+        include_str!("../../core/examples/macos_bypass.py"),
         functions,
         include_str!("browser_macos.py"),
     ]

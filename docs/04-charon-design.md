@@ -1,6 +1,6 @@
 # Charon 客户端架构
 
-[桌面应用](../charon-app/README.md) 提供登录、目录、服务检测、浏览器接入和日志界面。日常使用从这里开始。Rust 应用可以单独使用 [Charon Core](../charon-core/README.md)。
+[桌面应用](../charon/app/README.md) 提供登录、目录、服务检测、浏览器接入和日志界面。日常使用从这里开始。Rust 应用可以单独使用 [Charon Core](../charon/core/README.md)。
 
 ## 依赖关系
 
@@ -16,23 +16,23 @@ flowchart TD
 
 | 组件 | 责任 |
 |---|---|
-| [Charon Core](../charon-core/README.md) | 域名匹配、Atlas 客户端、DNS 应答和本地 HTTP/TLS 入口。宿主决定启用哪些特性。 |
+| [Charon Core](../charon/core/README.md) | 域名匹配、Atlas 客户端、DNS 应答和本地 HTTP/TLS 入口。宿主决定启用哪些特性。 |
 | [Login Core](../xjtu-login-core/README.md) | 管理账号、认证和各通道会话，可独立用于校园应用。 |
-| [Charon Runtime](../charon-runtime/README.md) | 组合两个库，管理目录快照、登录会话、转发策略与访问日志。 |
-| [Charon CLI](../charon/README.md) | 独立的命令行工具，供路由查询、网络诊断与代理调试使用。 |
+| [Charon Runtime](../charon/runtime/README.md) | 组合两个库，管理目录快照、登录会话、转发策略与访问日志。 |
+| [Charon CLI](../charon/cli/README.md) | 独立的命令行工具，供路由查询、网络诊断与代理调试使用。 |
 
 ## 从检测到接入
 
-1. 桌面端通过 [DesktopSession](../charon-runtime/src/desktop.rs) 建立会话。服务目录使用 Atlas 配置，校园认证使用用户本次提供的账号。
+1. 桌面端通过 [DesktopSession](../charon/runtime/src/desktop.rs) 建立会话。服务目录使用 Atlas 配置，校园认证使用用户本次提供的账号。
 2. 检测通过临时回环端口访问实际页面。检测成功只表示应用能取得服务响应，普通浏览器仍沿用原有网络设置。
 3. 用户启动接入后，受支持的平台请求系统授权。系统自检通过后，浏览器才能通过已批准的服务域名访问本地 HTTPS 入口。
 4. 停止接入、退出登录或退出应用时，客户端清理本次创建的系统资源。进入服务模式会保留进程和连接。
 
 ## 目录与请求
 
-[目录](../charon-runtime/src/directory.rs) 限定 `hub.xjtu.cn` 下的 Welcome、Chat 和 OpenLife，筛选健康 HTTP(S) 实例和 `10.0.0.0/8` 范围内的地址。目录更新只在本次批准的站点范围内生效。刷新失败时，旧快照最多沿用至租期结束。
+[目录](../charon/runtime/src/directory.rs) 限定 `hub.xjtu.cn` 下的 Welcome、Chat 和 OpenLife，筛选健康 HTTP(S) 实例和 `10.0.0.0/8` 范围内的地址。目录更新只在本次批准的站点范围内生效。刷新失败时，旧快照最多沿用至租期结束。
 
-[转发层](../charon-runtime/src/transport.rs) 根据当前快照选择实例。Atlas 建议直连时使用 Direct，其余情况使用 WebVPN。浏览器的 Cookie 和 Authorization 不直接传入校园认证通道。客户端不会因一次写入失败而自动换路重放。
+[转发层](../charon/runtime/src/transport.rs) 根据当前快照选择实例。Atlas 建议直连时使用 Direct，其余情况使用 WebVPN。浏览器的 Cookie 和 Authorization 不直接传入校园认证通道。客户端不会因一次写入失败而自动换路重放。
 
 ## 排查顺序
 
@@ -43,4 +43,4 @@ flowchart TD
 | 检测通过，浏览器打不开 | 确认系统接入已启动且自检通过，再检查平台支持、代理例外和浏览器 DNS 设置。 |
 | 访问返回 503 | 检查实例是否已下线、目录是否已过期。浏览器可能仍缓存本地地址。 |
 
-平台权限、凭据保存与退出行为见 [桌面应用](../charon-app/README.md)，命令行检查与日志位置见 [运行时](../charon-runtime/README.md)。
+平台权限、凭据保存与退出行为见 [桌面应用](../charon/app/README.md)，命令行检查与日志位置见 [运行时](../charon/runtime/README.md)。

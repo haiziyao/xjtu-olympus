@@ -6,11 +6,11 @@ members = [
     "hermes",
     "xjtu-login-core",
     "demo",
-    "charon-core",
-    "charon-runtime",
-    "charon-desktop",
-    "charon-app",
-    "charon",
+    "charon/core",
+    "charon/runtime",
+    "charon/slint",
+    "charon/app",
+    "charon/cli",
 ]
 
 [workspace.dependencies]

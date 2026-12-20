@@ -30,9 +30,9 @@ cargo run -p hermes -- --config hermes/hermes.local.toml
 
 ## 验证服务是否可用
 
-先在 Atlas 面板核对分组、节点地址和健康状态，再从另一台客户端查询路由。模板里的 `community-api` 属于 `test` 组，可以用 [Charon CLI](../charon/README.md#查询一项已注册的服务) 查询。若只有本机能访问，检查业务进程是否只监听了 `127.0.0.1`。
+先在 Atlas 面板核对分组、节点地址和健康状态，再从另一台客户端查询路由。模板里的 `community-api` 属于 `test` 组，可以用 [Charon CLI](../charon/cli/README.md#查询一项已注册的服务) 查询。若只有本机能访问，检查业务进程是否只监听了 `127.0.0.1`。
 
-[Charon 桌面端](../charon-runtime/README.md#哪些站点能接入) 固定查询 `prod` 组，浏览器接入还会校验服务名和地址。模板中的测试服务不会自动出现在桌面接入列表。
+[Charon 桌面端](../charon/runtime/README.md#哪些站点能接入) 固定查询 `prod` 组，浏览器接入还会校验服务名和地址。模板中的测试服务不会自动出现在桌面接入列表。
 
 ## 心跳和故障行为
 

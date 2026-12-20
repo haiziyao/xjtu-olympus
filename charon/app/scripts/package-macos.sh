@@ -8,15 +8,15 @@ usage() {
 }
 
 [[ $# -le 2 ]] || usage
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 profile=${1:-release}
 arch=${2:-${CARGO_BUILD_TARGET:-}}
 if [[ "${CHARON_UI_BUILT:-}" != 1 ]]; then
-    if [[ ! -x charon-app/ui/node_modules/.bin/vite ]]; then npm ci --prefix charon-app/ui; fi
-    npm run build --prefix charon-app/ui
+    if [[ ! -x charon/app/ui/node_modules/.bin/vite ]]; then npm ci --prefix charon/app/ui; fi
+    npm run build --prefix charon/app/ui
 fi
-[[ -s charon-app/ui/dist/index.html ]] || { echo 'Missing Charon frontend' >&2; exit 1; }
-build=(cargo build --package charon-app --bin charon-app --target-dir target)
+[[ -s charon/app/ui/dist/index.html ]] || { echo 'Missing Charon frontend' >&2; exit 1; }
+build=(cargo build --locked --package charon-app --bin charon-app --target-dir target)
 case "$profile" in
     debug|--debug) profile=debug ;;
     release|--release) profile=release; build+=(--release) ;;
@@ -28,9 +28,9 @@ case "$arch" in
     *) usage ;;
 esac
 
-icon=charon-app/icons/icon.png
+icon=charon/app/icons/icon.png
 [[ -f $icon ]] || { echo "Missing $icon" >&2; exit 1; }
-version=$(awk -F '"' '/^version *= *"/ {print $2; exit}' charon-app/Cargo.toml)
+version=$(awk -F '"' '/^version *= *"/ {print $2; exit}' charon/app/Cargo.toml)
 version=${version%%[-+]*}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected a numeric package version" >&2; exit 1; }
 

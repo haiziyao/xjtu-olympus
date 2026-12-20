@@ -4,7 +4,7 @@
     "icon": ["icons/icon.ico", "icons/icon.png"],
     "resources": {
       "LICENSE": "LICENSE",
-      "../xjtu-login-core/THIRD_PARTY_NOTICES": "THIRD_PARTY_NOTICES"
+      "../../xjtu-login-core/THIRD_PARTY_NOTICES": "THIRD_PARTY_NOTICES"
     },
     "windows": {
       "nsis": {

@@ -6,8 +6,8 @@ license-file = "LICENSE"
 publish = false
 
 [dependencies]
-charon-core = { package = "xjtu-charon-core", path = "../charon-core", features = ["https", "dns-server", "atlas"] }
-xjtu-login-core = { path = "../xjtu-login-core" }
+charon-core = { package = "xjtu-charon-core", path = "../core", features = ["https", "dns-server", "atlas"] }
+xjtu-login-core = { path = "../../xjtu-login-core" }
 tokio.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
 axum.workspace = true

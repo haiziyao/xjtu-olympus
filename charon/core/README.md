@@ -13,12 +13,12 @@
 |---|---|
 | 在自己的 Rust 应用中解析私有域名 | [匹配一个私有域](#匹配一个私有域) |
 | 用本地 HTML 检查转发 | [本地 HTTPS 示例](#用本地页面验证-https-转发) |
-| 把校园登录与真实目录组合起来 | [Charon Runtime](../charon-runtime/README.md) |
-| 直接在浏览器使用服务 | [Charon 桌面应用](../charon-app/README.md) |
+| 把校园登录与真实目录组合起来 | [Charon Runtime](../runtime/README.md) |
+| 直接在浏览器使用服务 | [Charon 桌面应用](../app/README.md) |
 
 ## 在应用中接入
 
-Cargo 包名为 `xjtu-charon-core`，Rust 代码中使用 `charon_core`。以下路径假定应用项目和 `xjtu-olympus` 位于同一父目录。启用 `atlas` 时会引用工作区内的 [Proto](../proto/README.md)，请保留整个工作区目录。
+Cargo 包名为 `xjtu-charon-core`，Rust 代码中使用 `charon_core`。以下路径假定应用项目和 `xjtu-olympus` 位于同一父目录。启用 `atlas` 时会引用工作区内的 [Proto](../../proto/README.md)，请保留整个工作区目录。
 
 ```toml
 [dependencies]
@@ -36,7 +36,7 @@ xjtu-charon-core = { path = "../xjtu-olympus/charon-core", features = ["atlas", 
 | `proxy` | 根据已注册主机名选择 HTTP 上游，支持自定义转发器 |
 | `https` | 包含 `proxy`，校验 TLS SNI 和 HTTP Host 并提供 HTTPS 入口 |
 
-以下示例按需启用对应特性。工作区内执行 `cargo test -p xjtu-charon-core --all-features` 可验证这些能力和下面的 Rust 示例。需要接入真实校内服务时参考 [charon-runtime](../charon-runtime/README.md)。只想在本地验证转发时，使用本文的 OpenLife 模拟上游。
+以下示例按需启用对应特性。工作区内执行 `cargo test -p xjtu-charon-core --all-features` 可验证这些能力和下面的 Rust 示例。需要接入真实校内服务时参考 [charon-runtime](../runtime/README.md)。只想在本地验证转发时，使用本文的 OpenLife 模拟上游。
 
 ## 匹配一个私有域
 
@@ -140,7 +140,7 @@ HTML 后可依次指定 DNS 端口、HTTPS 端口及新建的公开 DER 文件�
 
 ### macOS 本机验收（源码工作区）
 
-运行 `charon-core/examples/openlife-macos.command` 做单次直连自检，使用相邻 XJTU-Launcher 仓库的欢迎页。
+运行 `charon/core/examples/openlife-macos.command` 做单次直连自检，使用相邻 XJTU-Launcher 仓库的欢迎页。
 默认只在本次请求中验证临时证书，不写钥匙串或代理例外，不打开浏览器。
 启动器调用一次 sudo，在 lo0 首选 `127.0.0.2`（/32）。若已分配或其 443 被占用，
 从 `127.0.0.3` 至 `127.0.0.254` 未分配的地址中随机选一个，日志打印冲突原因及实际入口。
@@ -167,4 +167,4 @@ HTML 后可依次指定 DNS 端口、HTTPS 端口及新建的公开 DER 文件�
 传入上一次的 ETag 时，304 返回 `Ok(None)`。客户端不追随重定向，自动发送协议固定识别头。
 `DnsResponder::live` 在查询时读取调用方提供的快照。
 `WebProxy::with_forwarder` 校验域名及 SNI 后将请求交给异步处理器。
-调用方负责端点范围、快照过期和通道选择。[Charon Runtime](../charon-runtime/README.md) 展示了如何组合 Atlas 目录、校园登录和本地转发。
+调用方负责端点范围、快照过期和通道选择。[Charon Runtime](../runtime/README.md) 展示了如何组合 Atlas 目录、校园登录和本地转发。

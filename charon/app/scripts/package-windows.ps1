@@ -3,9 +3,9 @@ param(
     [ValidateSet('release', 'debug')][string]$Profile = 'release'
 )
 $ErrorActionPreference = 'Stop'
-$root = Resolve-Path "$PSScriptRoot/../.."
+$root = Resolve-Path "$PSScriptRoot/../../.."
 $bundle = "$root/target/$Target/$Profile/bundle/nsis"
-Push-Location "$root/charon-app"
+Push-Location "$root/charon/app"
 try {
     $flags = @('bundle', '--ci', '--target', $Target, '--bundles', 'nsis')
     if ($Profile -eq 'debug') { $flags += '--debug' }

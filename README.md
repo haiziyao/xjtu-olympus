@@ -12,7 +12,7 @@
 
 **Olympus 是为西安交通大学校园应用提供登录、服务发现和网络访问能力的一组 Rust 中间件。**
 
-[使用 Charon 访问校内服务](charon-app/README.md) · [开发校园应用](xjtu-login-core/README.md) · [部署校内节点](hermes/README.md) · [了解系统架构](docs/01-requirements-and-architecture.md)
+[下载 Charon 0.1.0](https://github.com/haiziyao/xjtu-olympus/releases/tag/charon-v0.1.0) · [使用 Charon](charon/README.md) · [开发校园应用](xjtu-login-core/README.md) · [部署校内节点](hermes/README.md) · [了解系统架构](docs/01-requirements-and-architecture.md)
 
 ## 为什么做 Olympus
 
@@ -28,7 +28,7 @@
 |:---:|---|---|---|
 | <img src="assets/icons/atlas.svg" width="52" alt="Atlas"> | [**Atlas**](atlas/README.md) · 阿特拉斯 | 云端 | 维护服务目录，移除过期节点，向客户端返回健康实例和访问建议。 |
 | <img src="assets/icons/hermes.svg" width="52" alt="Hermes"> | [**Hermes**](hermes/README.md) · 赫尔墨斯 | 校内主机 | 发现本机校园网地址，检查服务健康状态，用心跳把变化告诉 Atlas。 |
-| <img src="assets/icons/charon.svg" width="52" alt="Charon"> | [**Charon**](charon-app/README.md) · 卡戎 | 用户设备 | 解析私有域名，找到目标服务，通过直连或 WebVPN 把请求送到校内节点。 |
+| <img src="assets/icons/charon.svg" width="52" alt="Charon"> | [**Charon**](charon/README.md) · 卡戎 | 用户设备 | 解析私有域名，找到目标服务，通过直连或 WebVPN 把请求送到校内节点。 |
 
 两项共享能力让不同应用和组件可以协作。
 
@@ -55,10 +55,10 @@ flowchart LR
 
 | 你的目标 | 入口 |
 |---|---|
-| 用常用浏览器访问 Welcome、Chat 或 OpenLife | [Charon 桌面应用](charon-app/README.md) |
-| 在自己的 Rust 程序里使用域名匹配、DNS 或本地 HTTPS | [Charon Core](charon-core/README.md) |
-| 理解目录刷新、认证、转发与日志如何协作 | [Charon Runtime](charon-runtime/README.md) |
-| 检查指定分组的路由和候选实例 | [Charon CLI](charon/README.md) |
+| 用常用浏览器访问 Welcome、Chat 或 OpenLife | [Charon 桌面应用](charon/app/README.md) |
+| 在自己的 Rust 程序里使用域名匹配、DNS 或本地 HTTPS | [Charon Core](charon/core/README.md) |
+| 理解目录刷新、认证、转发与日志如何协作 | [Charon Runtime](charon/runtime/README.md) |
+| 检查指定分组的路由和候选实例 | [Charon CLI](charon/cli/README.md) |
 
 ## 校园应用开发
 
@@ -69,3 +69,9 @@ flowchart LR
 ## 许可范围
 
 Olympus 原创代码与文档采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。[上游协议](https://github.com/the-shop/mitnc) 以 MIT 为基础，限制特定主体使用，属于源码可用许可。第三方材料沿用原许可，见 [第三方声明](xjtu-login-core/THIRD_PARTY_NOTICES)。已发行版本以随包许可为准。
+
+## 开发与发布
+
+日常开发推送到 `dev`。[CI](.github/workflows/ci.yml) 在 Windows、macOS 和 Linux 上运行工作区测试与 Clippy，同时[构建桌面端](.github/workflows/charon-desktop.yml)，包括两种 Mac 架构。Windows 任务还会验证分域 DNS、HTTPS、安装和卸载。
+
+所有任务通过后，工作流仅将已验证的 `dev` 最新提交快进到 `main`。如果主线有独立提交，请先把 `main` 合入 `dev`，解决冲突后重新推送。拉取请求只执行检查。正式版单独发布到 [Releases](https://github.com/haiziyao/xjtu-olympus/releases)。
