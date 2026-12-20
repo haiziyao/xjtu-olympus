@@ -15,6 +15,7 @@ use url::Url;
 use zeroize::{Zeroize, Zeroizing};
 
 const OVERRIDE: &str = "desktop-atlas.toml";
+const DEFAULT_PROFILE: &str = "desktop-default-atlas.toml";
 const PRODUCTION: &str = "charon.toml";
 const MAX_CONFIG: u64 = 256 * 1024;
 
@@ -99,13 +100,16 @@ fn custom(dir: &Path) -> Result<Option<Custom>, String> {
     Ok(Some(custom))
 }
 
-fn custom_client(config: &Custom, production: Option<&str>) -> Result<AtlasClient, String> {
+fn custom_client(config: &Custom, dir: &Path) -> Result<AtlasClient, String> {
     let key = config.secret.trim();
     if config.address == DEFAULT_ATLAS_URL || key.is_empty() || key.len() > 4096 {
         return Err("自定义 Atlas 需要独立密钥".into());
     }
-    if let Some(raw) = production {
-        let profile: Discovery = toml::from_str(raw).map_err(|_| "无法核对原有 Atlas 配置")?;
+    for (file, private) in [(DEFAULT_PROFILE, true), (PRODUCTION, false)] {
+        let Some(raw) = read_config(&dir.join(file), private)? else {
+            continue;
+        };
+        let profile: Discovery = toml::from_str(&raw).map_err(|_| "无法核对原有 Atlas 配置")?;
         let original = Zeroizing::new(profile.atlas_secret);
         if original.trim() == key {
             return Err("自定义 Atlas 不能复用默认密钥".into());
@@ -115,10 +119,16 @@ fn custom_client(config: &Custom, production: Option<&str>) -> Result<AtlasClien
 }
 
 fn client_in(dir: &Path) -> Result<AtlasClient, String> {
-    let production = read_config(&dir.join(PRODUCTION), false)?;
     match custom(dir)? {
-        None => atlas(production.as_ref().ok_or("缺少默认 Atlas 配置")?),
-        Some(config) => custom_client(&config, production.as_ref().map(|raw| raw.as_str())),
+        None => {
+            let profile = match read_config(&dir.join(DEFAULT_PROFILE), true)? {
+                Some(raw) => raw,
+                None => read_config(&dir.join(PRODUCTION), false)?
+                    .ok_or("请在设置的 Atlas 服务中填写默认服务密钥并保存")?,
+            };
+            atlas(&profile)
+        }
+        Some(config) => custom_client(&config, dir),
     }
 }
 
@@ -144,6 +154,20 @@ fn save_in(dir: &Path, address: &str, secret: &str) -> Result<(), String> {
     let address = normalize(address)?;
     let path = dir.join(OVERRIDE);
     if address == DEFAULT_ATLAS_URL {
+        if !secret.trim().is_empty() {
+            let mut profile = Discovery {
+                atlas_url: address,
+                group: "prod".into(),
+                dns_zone: SUFFIX.into(),
+                atlas_secret: secret.trim().into(),
+            };
+            let raw = toml::to_string(&profile).map(Zeroizing::new);
+            profile.atlas_secret.zeroize();
+            let raw = raw.map_err(|_| "无法编码 Atlas 设置")?;
+            atlas(&raw)?;
+            atomic_save(dir, &dir.join(DEFAULT_PROFILE), raw.as_bytes())
+                .map_err(|_| "保存默认 Atlas 密钥失败")?;
+        }
         return match fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -154,8 +178,7 @@ fn save_in(dir: &Path, address: &str, secret: &str) -> Result<(), String> {
         address,
         secret: secret.trim().into(),
     };
-    let production = read_config(&dir.join(PRODUCTION), false)?;
-    custom_client(&config, production.as_ref().map(|raw| raw.as_str()))?;
+    custom_client(&config, dir)?;
     let raw = Zeroizing::new(toml::to_string(&config).map_err(|_| "无法编码 Atlas 设置")?);
     atomic_save(dir, &path, raw.as_bytes()).map_err(|_| "保存 Atlas 设置失败".into())
 }
@@ -258,7 +281,8 @@ mod tests {
 
     fn test_dir() -> PathBuf {
         env::temp_dir().join(format!(
-            "atlas-desktop-{}-{}",
+            "atlas-desktop-{:?}-{}-{}",
+            std::thread::current().id(),
             std::process::id(),
             time::OffsetDateTime::now_utc().unix_timestamp_nanos()
         ))
@@ -305,6 +329,21 @@ mod tests {
         assert!(client_in(&dir).is_ok());
         assert!(!path.exists());
         assert_eq!(fs::read_to_string(dir.join(PRODUCTION)).unwrap(), PROD);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn desktop_can_bootstrap_default_without_cli_profile() {
+        let dir = test_dir();
+        assert!(client_in(&dir).is_err());
+        save_in(&dir, DEFAULT_ATLAS_URL, "fresh-key").unwrap();
+        assert!(client_in(&dir).is_ok());
+        assert!(!dir.join(PRODUCTION).exists());
+        assert!(save_in(&dir, CUSTOM, "fresh-key").is_err());
+        save_in(&dir, CUSTOM, "different-key").unwrap();
+        save_in(&dir, DEFAULT_ATLAS_URL, "").unwrap();
+        assert!(client_in(&dir).is_ok());
+        assert!(!dir.join(OVERRIDE).exists());
         fs::remove_dir_all(dir).unwrap();
     }
 

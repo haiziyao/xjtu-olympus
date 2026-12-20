@@ -21,7 +21,7 @@ fn default_atlas_url() -> String {
 }
 
 // 不反序列化命令行配置中的账号密码。
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 struct Discovery {
     #[serde(default = "default_atlas_url")]
     atlas_url: String,

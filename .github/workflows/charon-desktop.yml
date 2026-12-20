@@ -74,6 +74,19 @@ jobs:
           if [[ "$PROFILE" == release ]]; then args+=(--release); fi
           cargo build "${args[@]}"
 
+      - name: Verify Windows split DNS, TLS and cleanup on hosted runner
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $argsList = @('test','-p','charon-runtime','--lib','--target',$env:TARGET)
+          if ($env:PROFILE -eq 'release') { $argsList += '--release' }
+          $before = @(Get-DnsClientNrptRule | ForEach-Object Name)
+          $roots = @(Get-ChildItem Cert:\LocalMachine\Root | ForEach-Object Thumbprint)
+          cargo @argsList windows_browser_roundtrip -- --ignored --nocapture
+          if ($LASTEXITCODE) { throw 'Browser integration test failed' }
+          if (Get-DnsClientNrptRule | Where-Object Name -NotIn $before) { throw 'NRPT cleanup failed' }
+          if (Get-ChildItem Cert:\LocalMachine\Root | Where-Object Thumbprint -NotIn $roots) { throw 'Certificate cleanup failed' }
+
       - name: Archive Linux executable
         if: runner.os == 'Linux'
         run: |

@@ -47,7 +47,7 @@ impl Service {
             let _ = tx.send(());
         }
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn begin(&mut self) -> Result<oneshot::Receiver<()>, String> {
         if self.active() {
             return Err("正在接入或已经运行，请勿重复启动".into());
@@ -102,12 +102,12 @@ async fn start_browser(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Status, String> {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (app, state);
         Err("当前平台尚未支持系统接入，未修改网络设置".into())
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let account = state.account.lock().await;
         let session = account.as_ref().ok_or("请先登录")?.1.clone();
@@ -355,7 +355,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
     #[test]

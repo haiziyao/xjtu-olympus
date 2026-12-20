@@ -28,11 +28,14 @@ impl DnsServer {
     /// 接管预留的本机 UDP 端口，避免在系统授权后再次抢占端口。
     ///
     /// # Errors
-    /// 仅接受绑定到 127.0.0.1 的 UDP 套接字。
+    /// 仅接受绑定到 IPv4 回环地址的 UDP 套接字。
     pub fn from_socket(socket: UdpSocket, responder: DnsResponder) -> io::Result<Self> {
         let local_addr = socket.local_addr()?;
-        if local_addr.ip()!=Ipv4Addr::LOCALHOST {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput,"expected localhost"));
+        if !local_addr.is_ipv4() || !local_addr.ip().is_loopback() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected localhost",
+            ));
         }
         Ok(Self {
             socket,

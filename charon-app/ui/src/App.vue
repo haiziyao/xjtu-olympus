@@ -292,7 +292,7 @@ function saveUrl() {
       return notify("请为自定义地址填写独立的 Atlas 密钥");
     void account("save_atlas", {
       address,
-      secret: address === defaultUrl ? "" : key.value,
+      secret: key.value,
     });
     key.value = "";
   } catch {
