@@ -7,6 +7,9 @@ members = [
     "xjtu-login-core",
     "demo",
     "charon",
+    "charon-core",
+    "charon-runtime",
+    "charon-app",
 ]
 
 [workspace.dependencies]

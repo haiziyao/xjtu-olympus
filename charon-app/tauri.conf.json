@@ -1,0 +1,11 @@
+{
+  "productName":"Charon",
+  "version":"0.1.0",
+  "identifier":"cn.xjtu.hub.charon.desktop",
+  "build":{"frontendDist":"ui/dist","beforeBuildCommand":"npm --prefix ui run build"},
+  "app":{
+    "windows":[{"label":"main","title":"Charon","width":810,"height":410,"center":true,"resizable":false}],
+    "security":{"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: asset:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; base-uri 'none'"}
+  },
+  "bundle":{"active":true,"icon":["icons/icon.png"]}
+}
