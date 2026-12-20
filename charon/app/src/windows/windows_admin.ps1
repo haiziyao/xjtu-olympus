@@ -31,16 +31,13 @@ try {
     Undo-Session
     if ($stop.WaitOne(0) -or $owner.HasExited) { exit 0 }
     $code = 32
-    $check = Test-CharonDns $address $domains $token
-    if ($check -in @(35,36,37,38,43,44)) {
-        $check = Repair-CharonDns $appPid $address
-        if (!$check) {
-            # Effective policy can lag behind a successful local removal.
-            for ($i=0; $i -lt 5; $i++) {
-                if ($i) { Start-Sleep -Milliseconds 300 }
-                $check = Test-CharonDns $address $domains $token
-                if (!$check) { break }
-            }
+    # Reconcile the journal and orphaned rules in this same UAC session.
+    $check = Repair-CharonDns $appPid
+    if (!$check) {
+        for ($i=0; $i -lt 5; $i++) {
+            if ($i) { Start-Sleep -Milliseconds 300 }
+            $check = Test-CharonDns $address $domains $token
+            if ($check -notin @(35,36,37,38,43,44)) { break }
         }
     }
     if ($check -ne 0) { $code = $check; throw 'DNS preflight failed' }

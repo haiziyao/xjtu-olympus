@@ -188,6 +188,36 @@ mod signed {
         Ok(())
     }
 
+    fn endpoints() -> Result<Vec<url::Url>, String> {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .map_err(|_| "无法读取更新配置")?;
+        serde_json::from_value::<tauri_plugin_updater::Config>(config["plugins"]["updater"].clone())
+            .map(|cfg| cfg.endpoints)
+            .map_err(|_| "更新地址不可用".into())
+    }
+
+    async fn query(app: &AppHandle, endpoint: url::Url) -> Result<Option<Update>, ()> {
+        let host = endpoint.host_str().map(str::to_owned);
+        let updater = app
+            .updater_builder()
+            .endpoints(vec![endpoint])
+            .map_err(|_| ())?
+            .timeout(Duration::from_secs(300))
+            .build()
+            .map_err(|_| ())?;
+        let release = tokio::time::timeout(Duration::from_secs(15), updater.check())
+            .await
+            .map_err(|_| ())?
+            .map_err(|_| ())?;
+        if let Some(item) = &release
+            && (item.download_url.scheme() != "https"
+                || item.download_url.host_str() != host.as_deref())
+        {
+            return Err(());
+        }
+        Ok(release)
+    }
+
     pub(super) async fn check(app: &AppHandle, manual: bool) -> Result<(), String> {
         let _guard = CHECK.try_lock().map_err(|_| "更新检查正在进行中")?;
         let dir = directory(app)?;
@@ -198,25 +228,43 @@ mod signed {
         }
         let save = |msg: &str| record(&dir, msg).map_err(|_| "无法保存更新检查记录");
         save("上次检查未完成")?;
-        let updater = app
-            .updater_builder()
-            .timeout(Duration::from_secs(300))
-            .build()
-            .map_err(|_| "更新配置不可用")?;
-        let update = match tokio::time::timeout(Duration::from_secs(30), updater.check()).await {
-            Ok(Ok(None)) => return Ok(save("当前已是最新版本")?),
-            Ok(Ok(Some(update))) if update.download_url.scheme() == "https" => update,
-            _ => {
-                save("检查失败，请稍后重试")?;
-                return Err("检查失败，请确认能否访问 GitHub Releases".into());
+        for source in endpoints()? {
+            match query(app, source).await {
+                Ok(None) => return Ok(save("当前已是最新版本")?),
+                Ok(Some(update)) => {
+                    save(&format!("发现新版本 {}", update.version))?;
+                    if foreground(app) && (manual || automatic(&dir)) {
+                        offer(app, update).await;
+                    }
+                    return Ok(());
+                }
+                Err(()) => continue,
             }
-        };
-        save(&format!("发现新版本 {}", update.version))?;
-        if foreground(app) && (manual || automatic(&dir)) {
-            offer(app, update).await;
         }
-        Ok(())
+        save("检查失败，请稍后重试")?;
+        Err("阿里云和 GitHub 更新检查均失败，请稍后重试".into())
     }
+
+    // A mirror switch never changes the version or signature the user approved.
+    async fn download(app: &AppHandle, update: &Update) -> Option<Vec<u8>> {
+        if let Ok(bytes) = update.download(|_, _| {}, || {}).await {
+            return Some(bytes);
+        }
+        for source in endpoints().ok()? {
+            if source.host_str() == update.download_url.host_str() {
+                continue;
+            }
+            if let Ok(Some(other)) = query(app, source).await
+                && other.version == update.version
+                && other.signature == update.signature
+                && let Ok(bytes) = other.download(|_, _| {}, || {}).await
+            {
+                return Some(bytes);
+            }
+        }
+        None
+    }
+
     async fn offer(app: &AppHandle, update: Update) {
         let (tx, rx) = tokio::sync::oneshot::channel();
         app.dialog()
@@ -230,7 +278,7 @@ mod signed {
 
         // Download verifies both the archive and its signed version before we
         // interrupt browser access. On Windows install() can exit the process.
-        let Ok(bytes) = update.download(|_, _| {}, || {}).await else {
+        let Some(bytes) = download(app, &update).await else {
             notify(app, "下载或签名验证失败，当前版本和接入保持不变。");
             return;
         };
@@ -279,7 +327,13 @@ mod signed {
             assert!(!config.allow_downgrades);
             assert!(!config.dangerous_accept_invalid_certs);
             assert!(!config.dangerous_accept_invalid_hostnames);
-            assert!(!config.endpoints.is_empty());
+            assert_eq!(config.endpoints.len(), 2);
+            let sources = endpoints().unwrap();
+            assert_eq!(
+                sources[0].as_str(),
+                "https://xjtu-launcher.cn/download/v0.0.0/Charon-latest.json"
+            );
+            assert_eq!(sources[1].host_str(), Some("github.com"));
             assert!(config.endpoints.iter().all(|url| url.scheme() == "https"));
         }
 

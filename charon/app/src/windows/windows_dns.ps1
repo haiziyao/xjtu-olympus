@@ -57,15 +57,22 @@ function Test-CharonOwnedRule($rule) {
     return ($ns -eq '.hub.xjtu.cn' -or $ns -in @('welcome.hub.xjtu.cn','chat.hub.xjtu.cn','openlife.hub.xjtu.cn'))
 }
 
-function Repair-CharonDns([int]$AppPid, [string]$CurrentIp) {
+# A wildcard DNS socket (VPN, virtualization, etc.) is not proof of an
+# active Charon session. Never stop any listener, even on a stale rule's IP.
+function Test-CharonListener($Socket, $Ip, $AppPid) {
+    if ($Socket.LocalAddress -ne $Ip -or $Socket.OwningProcess -eq $AppPid) { return $false }
+    $proc = Get-Process -Id $Socket.OwningProcess -ErrorAction SilentlyContinue
+    return ($proc.ProcessName -in @('charon','charon-app','charon-gui','charon-desktop'))
+}
+
+function Repair-CharonDns([int]$AppPid) {
     $stale = @(Get-DnsClientNrptRule | Where-Object { Test-CharonOwnedRule $_ })
     if (!$stale.Count) { return 0 }
     $listeners = @(Get-NetUDPEndpoint -ErrorAction Stop | Where-Object LocalPort -eq 53)
     foreach ($rule in $stale) {
         $ip = [string](@($rule.NameServers)[0])
         foreach ($socket in $listeners) {
-            if ($socket.LocalAddress -in @($ip,'0.0.0.0','::') -and
-                !($socket.OwningProcess -eq $AppPid -and $socket.LocalAddress -eq $CurrentIp)) { return 39 }
+            if (Test-CharonListener $socket $ip $AppPid) { return 39 }
         }
     }
     foreach ($rule in $stale) {

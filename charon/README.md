@@ -1,6 +1,6 @@
 # Charon · 卡戎
 
-[下载安装](https://github.com/haiziyao/xjtu-olympus/releases/tag/charon-v0.1.2) · [首次接入与问题排查](app/README.md) · [架构说明](../docs/04-charon-design.md)
+[下载安装](https://github.com/haiziyao/xjtu-olympus/releases/tag/charon-v0.1.3) · [首次接入与问题排查](app/README.md) · [架构说明](../docs/04-charon-design.md)
 
 日常使用从 **[app](app/)** 开始。登录校园账号后，Charon 自动查询 Atlas。点击「启动接入」后，在常用浏览器中访问 [OpenLife](https://openlife.hub.xjtu.cn/)。Windows 和 macOS 支持系统接入，Linux 目前支持应用内检测与托盘。
 

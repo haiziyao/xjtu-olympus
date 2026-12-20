@@ -1,6 +1,6 @@
 {
   "productName":"Charon",
-  "version":"0.1.2",
+  "version":"0.1.3",
   "identifier":"cn.xjtu.hub.charon.desktop",
   "build":{"frontendDist":"ui/dist","beforeBuildCommand":"npm --prefix ui run build"},
   "app":{
@@ -13,6 +13,7 @@
       "requireSignedVersion": true,
       "allowDowngrades": false,
       "endpoints": [
+        "https://xjtu-launcher.cn/download/v0.0.0/Charon-latest.json",
         "https://github.com/haiziyao/xjtu-olympus/releases/latest/download/latest.json"
       ],
       "windows": { "installMode": "passive" }

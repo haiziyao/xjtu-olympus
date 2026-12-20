@@ -12,7 +12,7 @@
 
 **Olympus 是为西安交通大学校园应用提供登录、服务发现和网络访问能力的一组 Rust 中间件。**
 
-[下载 Charon 0.1.2](https://github.com/haiziyao/xjtu-olympus/releases/tag/charon-v0.1.2) · [使用 Charon](charon/README.md) · [开发校园应用](xjtu-login-core/README.md) · [部署校内节点](hermes/README.md) · [了解系统架构](docs/01-requirements-and-architecture.md)
+[下载 Charon 0.1.3](https://github.com/haiziyao/xjtu-olympus/releases/tag/charon-v0.1.3) · [使用 Charon](charon/README.md) · [开发校园应用](xjtu-login-core/README.md) · [部署校内节点](hermes/README.md) · [了解系统架构](docs/01-requirements-and-architecture.md)
 
 ## 为什么做 Olympus
 
@@ -76,3 +76,7 @@ Olympus 原创代码与文档采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。
 所有任务通过后，工作流仅将已验证的 `dev` 最新提交快进到 `main`。如果主线有独立提交，请先把 `main` 合入 `dev`，解决冲突后重新推送。拉取请求只执行检查。正式版单独发布到 [Releases](https://github.com/haiziyao/xjtu-olympus/releases)。
 
 发布 Charon 时，先在 `dev` 同步更新应用版本与 [发布说明](charon/RELEASE.md)。自动合入后，从 `main` 手动运行 [Publish Charon](.github/workflows/charon-release.yml)，填写对应的 CI 运行 ID。工作流核对提交、版本和四个平台产物，生成 SHA-256 清单，发布 `charon-v<版本>`。构建产物保留 14 天。
+
+[阿里云 OSS 同步](https://github.com/haiziyao/XJTU-Launcher/actions/workflows/charon-oss.yml) 在 Launcher 仓库内独立运行，复用桶权限，校验 Charon 的签名、版本与文件名，再上传三个更新包，回读一致后才更新 [Charon 专用清单](https://xjtu-launcher.cn/download/v0.0.0/Charon-latest.json)。清单使用网关支持的固定路径，实际安装包按版本存放。Launcher 的 `latest.json` 不变。
+
+该工作流在 Launcher 的 `codex/charon-oss` 分支。进入默认分支前，发布正式版后用 `bash charon/app/scripts/sync-oss.sh` 触发同步并校验公网清单。进入默认分支后，计划任务每 4 小时检查一次。
