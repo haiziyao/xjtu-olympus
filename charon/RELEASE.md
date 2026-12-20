@@ -1,7 +1,8 @@
-## 0.1.3
+## 0.1.4
 
-- Windows 在启动接入时检查并恢复上次会话和带有 Charon 标识的孤立分域规则。其他进程监听 UDP 53 时不再误报旧版 Charon。占用首选地址时自动选择其他独立回环地址。
-- 桌面更新优先使用阿里云 OSS，GitHub Releases 作为备用。0.1.2 及更早的客户端仍使用原下载源，可从[阿里云直接下载 Windows 安装包](https://xjtu-launcher.cn/download/v0.1.3/Charon-Windows-x64-Setup.exe)。
+- 调整登录页字号、间距和密码输入框，支持查看刚输入的密码。保留左侧插画和本机明文保存提示。
+- 固定窗口内容、侧栏、标题和统计区域，站点列表、请求日志、详情与设置各自滚动，限制触控板滑到边缘时的整页回弹。
+- [阿里云下载 Windows 安装包](https://xjtu-launcher.cn/download/v0.1.4/Charon-Windows-x64-Setup.exe)
 
 登录校园账号即可连接默认 Atlas，无需填写服务密钥。在「概览」点击「启动接入」，授权后用日常浏览器打开 [OpenLife](https://openlife.hub.xjtu.cn/)。可以从菜单栏或托盘恢复服务模式下的窗口。
 

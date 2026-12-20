@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { Eye, EyeOff, LockKeyhole, UserRound } from 'lucide-vue-next'
 
 const username = defineModel<string>('username', { required: true })
 const password = defineModel<string>('password', { required: true })
 const remember = defineModel<boolean>('remember', { required: true })
 const props = defineProps<{ hasSaved: boolean; busy: boolean; message: string }>()
 const emit = defineEmits<{ submit: [] }>()
+const visible = ref(false)
 const secret = ref<HTMLInputElement>()
 
 function submit() {
-  if (!props.busy) emit('submit')
+  if (props.busy) return
+  visible.value = false
+  emit('submit')
 }
 
 function nextField(event: KeyboardEvent) {
@@ -24,10 +28,12 @@ function nextField(event: KeyboardEvent) {
   <div class="login">
     <div class="scene" aria-hidden="true">Charon</div>
     <form :aria-busy="busy" aria-labelledby="login-title" @submit.prevent="submit">
-      <h1 id="login-title">登录 Charon</h1>
-      <label class="field">
-        <img src="./login-user.svg" alt="" />
+      <h1 id="login-title">账号登录</h1>
+      <p class="subtitle">使用西安交通大学统一身份认证账号</p>
+      <label class="field" for="login-account">
+        <UserRound :size="18" aria-hidden="true" />
         <input
+          id="login-account"
           v-model="username"
           aria-label="学号 / 工号"
           placeholder="学号 / 工号"
@@ -36,25 +42,34 @@ function nextField(event: KeyboardEvent) {
           autocapitalize="off"
           spellcheck="false"
           :disabled="busy"
-          @input="password = ''"
+          @input="password = ''; visible = false"
           @keydown.enter="nextField"
         />
       </label>
-      <label class="field">
-        <img src="./login-lock.svg" alt="" />
+      <div class="field" @click.self="secret?.focus()">
+        <LockKeyhole :size="18" aria-hidden="true" />
         <input
           ref="secret"
           v-model="password"
           aria-label="密码"
           :placeholder="hasSaved ? '已保存密码' : '密码'"
-          type="password"
+          :type="visible ? 'text' : 'password'"
           autocomplete="off"
           :disabled="busy"
         />
-      </label>
+        <button
+          type="button"
+          class="eye"
+          :aria-label="visible ? '隐藏密码' : '显示密码'"
+          :disabled="busy || !password"
+          @click="visible = !visible"
+        >
+          <component :is="visible ? EyeOff : Eye" :size="17" />
+        </button>
+      </div>
       <label class="remember">
         <input v-model="remember" type="checkbox" :disabled="busy" />
-        记住账号和密码（本机明文保存）
+        记住账号和密码 <span>明文保存在本机</span>
       </label>
       <button type="submit" :disabled="busy">{{ busy ? '登录中…' : '登录' }}</button>
       <p role="status">{{ message }}</p>
@@ -66,7 +81,7 @@ function nextField(event: KeyboardEvent) {
 .login {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  min-height: 100vh;
+  height: 100%;
   background: white;
   align-items: center;
 }
@@ -80,88 +95,103 @@ function nextField(event: KeyboardEvent) {
   padding: max(14px, calc(50vh - 152px)) 0 0 14.57%;
   user-select: none;
 }
+
 .login form {
+  position: relative;
   justify-self: center;
-  width: min(320px, calc(100% - 48px));
-  transform: translateX(2.5px);
-  padding: 16px 0 0;
+  width: min(305px, calc(100% - 64px));
+  color: #1b2b46;
 }
 .login h1 {
-  font-size: 34px;
-  font-weight: 700;
-  line-height: 46px;
-  color: #14182d;
-  margin: 0 0 22px;
+  font-size: 25px;
+  font-weight: 650;
+  line-height: 34px;
+  letter-spacing: .2px;
+  color: #152440;
+}
+.subtitle {
+  margin: 5px 0 23px;
+  font-size: 13px;
+  line-height: 19px;
+  color: #63728a;
 }
 .field {
-  display: block;
-  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 43px;
+  padding: 0 13px;
+  color: #74849e;
+  background: #fafbfd;
+  border: 1px solid #d7dfeb;
+  border-radius: 9px;
 }
-.field + .field {
-  margin-top: 18px;
-}
-.field img {
-  position: absolute;
-  left: 14px;
-  top: 8px;
-  width: 24px;
-  height: 24px;
-  pointer-events: none;
+.field > svg { pointer-events: none; }
+.field + .field { margin-top: 14px; }
+.field:focus-within {
+  color: var(--blue);
+  border-color: #4287f8;
+  box-shadow: 0 0 0 3px #287bff12;
+  background: white;
 }
 .field input {
+  min-width: 0;
+  flex: 1;
   width: 100%;
-  height: 41px;
-  padding: 0 12px 0 51px;
-  border: 1px solid #b7bfd1;
-  border-radius: 6px;
-  font-size: 18px;
-  color: #343c52;
+  height: 100%;
+  padding: 0;
+  background: transparent;
+  border: 0;
   outline: none;
+  font-size: 14px;
+  color: #1c2e49;
 }
-.field input:focus { border-color: #287bff; }
-.field input:disabled { background: #f6f8fc; }
-.field input::placeholder { color: #565f74; opacity: 1; }
+.field input::placeholder { color: #79879b; opacity: 1; }
 .field input[type=password]:not(:placeholder-shown) {
   font-size: 12px;
   letter-spacing: 2px;
 }
+.eye {
+  width: 32px;
+  height: 36px;
+  margin-right: -7px;
+  color: #74849e;
+}
+.eye:disabled { opacity: 1; cursor: default; }
 .remember {
   display: flex;
+  gap: 7px;
   align-items: center;
-  gap: 8px;
-  margin: 8px 0 11px;
-  width: fit-content;
-  height: 38px;
-  font-size: 15px;
-  color: #495470;
+  margin: 16px 0 21px;
+  line-height: 19px;
+  font-size: 13px;
+  color: #394a64;
   cursor: pointer;
   user-select: none;
 }
-.remember input {
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  accent-color: #2477ff;
-}
-.login button {
+.remember span { margin-left: auto; font-size: 12px; color: #73819a; }
+.remember input { width: 15px; height: 15px; margin: 0; accent-color: var(--blue); }
+.login button[type=submit] {
   width: 100%;
-  height: 44px;
-  border-radius: 7px;
-  font-size: 20px;
+  height: 43px;
+  border-radius: 9px;
+  font-size: 15px;
   font-weight: 600;
   color: white;
-  background: #287cff;
+  background: var(--blue);
 }
-.login button:enabled:hover { background: #196dee; }
-.login button:enabled:active { background: #155ed5; }
-.login button:disabled { background: #78aafa; opacity: 1; }
-.login p {
-  display: flex;
-  align-items: center;
-  margin: 3px 0 0;
-  min-height: 42px;
-  font-size: 14px;
+.login button[type=submit]:enabled:hover { background: #1158d1; }
+.login button[type=submit]:enabled:active { background: #0d4dbb; }
+.login [role=status] {
+  position: absolute;
+  inset: 100% 0 auto;
+  max-height: 40px;
+  line-height: 18px;
+  margin-top: 9px;
+  font-size: 12px;
   color: #bd3246;
+  overflow: auto;
+  overscroll-behavior: none;
   overflow-wrap: anywhere;
 }
 @media(max-width: 650px) {

@@ -1,6 +1,19 @@
 * {
   box-sizing: border-box;
 }
+/* The webview is a fixed desktop surface. Only content panes scroll. */
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+#app {
+  position: fixed;
+  inset: 0;
+}
 body {
   margin: 0;
   font:
@@ -68,9 +81,8 @@ svg {
 }
 .shell {
   display: flex;
-  height: 100vh;
-  min-width: 968px;
-  min-height: 630px;
+  height: 100%;
+  overflow: hidden;
 }
 aside {
   width: 192px;
@@ -148,7 +160,7 @@ main {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  overflow: auto;
+  overflow: hidden;
 }
 header,
 .bar,
@@ -280,7 +292,35 @@ em {
   bottom: 20px;
 }
 .sites {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   overflow: hidden;
+}
+.sites > .bar,
+.site.head,
+.connection,
+.stats,
+.settingsnav {
+  flex: none;
+}
+.site-list,
+.forms,
+.table,
+.details {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: none;
+}
+.site.body .who {
+  white-space: normal;
+  min-width: 0;
+}
+.site.body .who > div {
+  min-width: 0;
+}
+.site.body .badge {
   flex: none;
 }
 .bar {
@@ -432,11 +472,8 @@ input[type="checkbox"] {
   display: grid;
   grid-template-columns: 1fr 290px;
   overflow: hidden;
-  min-height: 370px;
-}
-.table,
-.details {
-  overflow: auto;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
 }
 .log {
   grid-template-columns: 72px minmax(156px, 1fr) 68px 46px 57px;
@@ -535,9 +572,12 @@ dd {
 }
 .forms {
   display: grid;
+  grid-auto-rows: max-content;
   gap: 18px;
 }
 .form {
+  overflow-wrap: anywhere;
+  min-width: 0;
   padding: 23px 25px;
 }
 .form h2 {

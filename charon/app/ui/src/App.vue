@@ -593,50 +593,52 @@ onUnmounted(() => {
             <span>站点 / 域名</span><span>Atlas 注册</span><span>访问检测</span
             ><span>通道</span><span>耗时</span><span></span>
           </div>
-          <div v-if="probeError || !sites.length" class="report">
-            {{
-              probeError ||
-              (testing
-                ? "正在读取 Atlas 服务目录并检测站点…"
-                : "没有可显示的站点")
-            }}
-          </div>
-          <button
-            class="site body"
-            v-for="(s, i) in sites"
-            :key="s.domain"
-            @click="logs(s.domain)"
-          >
-            <div class="who">
-              <span class="badge" :class="'b' + (i % 3)"
-                ><component :is="siteIcon(s.domain)" :size="19"
-              /></span>
-              <div>
-                <strong>{{ siteName(s.domain) }}</strong>
-                <p>{{ s.domain }}</p>
-              </div>
+          <div class="site-list">
+            <div v-if="probeError || !sites.length" class="report">
+              {{
+                probeError ||
+                (testing
+                  ? "正在读取 Atlas 服务目录并检测站点…"
+                  : "没有可显示的站点")
+              }}
             </div>
-            <span>{{ s.instances }} 个实例</span
-            ><span
-              :class="{
-                ok: s.healthy && !testing,
-                bad: s.healthy === false && !testing,
-              }"
-              ><i v-if="s.healthy && !testing" />{{
-                !s.supported
-                  ? "未接入"
-                  : testing
-                    ? "检测中"
-                    : s.healthy == null
-                      ? "未检测"
-                      : s.healthy
-                        ? "可访问"
-                        : "不可访问"
-              }}</span
-            ><span>{{ s.channel || "—" }}</span
-            ><span>{{ testing || s.ms == null ? "—" : s.ms + " ms" }}</span
-            ><ChevronRight :size="16" />
-          </button>
+            <button
+              class="site body"
+              v-for="(s, i) in sites"
+              :key="s.domain"
+              @click="logs(s.domain)"
+            >
+              <div class="who">
+                <span class="badge" :class="'b' + (i % 3)"
+                  ><component :is="siteIcon(s.domain)" :size="19"
+                /></span>
+                <div>
+                  <strong>{{ siteName(s.domain) }}</strong>
+                  <p>{{ s.domain }}</p>
+                </div>
+              </div>
+              <span>{{ s.instances }} 个实例</span
+              ><span
+                :class="{
+                  ok: s.healthy && !testing,
+                  bad: s.healthy === false && !testing,
+                }"
+                ><i v-if="s.healthy && !testing" />{{
+                  !s.supported
+                    ? "未接入"
+                    : testing
+                      ? "检测中"
+                      : s.healthy == null
+                        ? "未检测"
+                        : s.healthy
+                          ? "可访问"
+                          : "不可访问"
+                }}</span
+              ><span>{{ s.channel || "—" }}</span
+              ><span>{{ testing || s.ms == null ? "—" : s.ms + " ms" }}</span
+              ><ChevronRight :size="16" />
+            </button>
+          </div>
         </div>
       </template>
       <template v-else-if="page === 1">
