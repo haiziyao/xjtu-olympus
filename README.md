@@ -75,3 +75,5 @@ Olympus 原创代码与文档采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。
 日常开发推送到 `dev`。[CI](.github/workflows/ci.yml) 在 Windows、macOS 和 Linux 上运行工作区测试与 Clippy，同时[构建桌面端](.github/workflows/charon-desktop.yml)，包括两种 Mac 架构。Windows 任务还会验证分域 DNS、HTTPS、安装和卸载。
 
 所有任务通过后，工作流仅将已验证的 `dev` 最新提交快进到 `main`。如果主线有独立提交，请先把 `main` 合入 `dev`，解决冲突后重新推送。拉取请求只执行检查。正式版单独发布到 [Releases](https://github.com/haiziyao/xjtu-olympus/releases)。
+
+发布 Charon 时，先在 `dev` 同步更新应用版本与 [发布说明](charon/RELEASE.md)。自动合入后，从 `main` 手动运行 [Publish Charon](.github/workflows/charon-release.yml)，填写对应的 CI 运行 ID。工作流核对提交、版本和四个平台产物，生成 SHA-256 清单，发布 `charon-v<版本>`。构建产物保留 14 天。
