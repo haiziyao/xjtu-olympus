@@ -78,9 +78,14 @@ plutil -lint "$contents/Info.plist"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict "$app"
 
-# Replace the previous build only after the new bundle passes validation.
-if [[ -e "$out/Charon.app" ]]; then
-    if [[ ( ! -f "$out/Charon.app/Contents/MacOS/charon-app" && ! -f "$out/Charon.app/Contents/MacOS/charon-desktop" ) || -L "$out/Charon.app" ]]; then
+# The Rust Actions cache can restore a partial .app without its executable.
+# Preserve anything unexpected on developer machines; only disposable hosted
+# runners can replace a cached directory unconditionally.
+if [[ -e "$out/Charon.app" || -L "$out/Charon.app" ]]; then
+    if [[ -L "$out/Charon.app" || ! -d "$out/Charon.app" || -L "$out" ]] ||
+       [[ ( ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ) &&
+          ! -f "$out/Charon.app/Contents/MacOS/charon-app" &&
+          ! -f "$out/Charon.app/Contents/MacOS/charon-desktop" ]]; then
         echo "Unexpected app at $out/Charon.app, refusing to replace it" >&2
         exit 1
     fi

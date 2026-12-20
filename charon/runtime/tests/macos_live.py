@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import select
+import signal
 import socket
 import ssl
 import subprocess
@@ -22,10 +23,12 @@ NEW = 'ci-added.hub.xjtu.cn'
 
 class Atlas(BaseHTTPRequestHandler):
     port = None
+    requests = 0
 
     def do_GET(self):
         assert self.path == '/api/v1/nodes?group=test'
         assert self.headers['X-XJTU-Atlas-Secret'] == 'X-XJTU-Atlas-Secret'
+        Atlas.requests += 1
         services = {BASE: 8080}
         if self.port:
             services[NEW] = self.port
@@ -35,7 +38,7 @@ class Atlas(BaseHTTPRequestHandler):
         ])
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(json.dumps(dict(ttl=2, nodes=[node])).encode())
+        self.wfile.write(json.dumps(dict(ttl=45, nodes=[node])).encode())
 
 
 def until(predicate, message):
@@ -99,10 +102,18 @@ def run(binary):
                     connection.close()
 
             until(lambda: endpoint(BASE) == '10.12.0.5:8080', 'Initial service unavailable')
-            for port in (8100, 8200):
-                Atlas.port = port
-                until(lambda: endpoint(NEW) == f'10.12.0.5:{port}', 'Live update failed')
+            assert Atlas.requests == 1, 'Unexpected Atlas requests for a known service'
+            Atlas.port = 8100
+            until(lambda: endpoint(NEW) == '10.12.0.5:8100', 'DNS miss did not refresh')
+            for _ in range(4):
+                assert endpoint(NEW) == '10.12.0.5:8100'
+            assert Atlas.requests == 2, 'Cache hit contacted Atlas'
+            Atlas.port = 8200
+            child.send_signal(signal.SIGUSR1)
+            until(lambda: endpoint(NEW) == '10.12.0.5:8200', 'Manual refresh failed')
             Atlas.port = None
+            child.send_signal(signal.SIGUSR1)
+            until(lambda: Atlas.requests >= 4, 'Removal refresh did not reach Atlas')
             until(lambda: not lookup(NEW), 'Removed service still resolves')
             assert endpoint(BASE) == '10.12.0.5:8080' and child.poll() is None
         assert not journal.data and not helper.RESOLVER.exists()

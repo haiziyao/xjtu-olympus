@@ -44,9 +44,14 @@ try {
     # An API-only service may legitimately return 401/404 for GET /.
     # Require a TLS-verified HTTP response from this exact session.
     try { $response = $request.GetResponse() }
-    catch [Net.WebException] {
-        $response = $_.Exception.Response
-        if (!$response) { throw }
+    catch {
+        # Windows PowerShell may wrap the HTTP failure in MethodInvocationException.
+        $failure = $_.Exception
+        while ($failure -isnot [Net.WebException] -and $failure.InnerException) {
+            $failure = $failure.InnerException
+        }
+        if ($failure -isnot [Net.WebException] -or !$failure.Response) { throw }
+        $response = $failure.Response
     }
     try {
         if ([Convert]::ToBase64String($request.ServicePoint.Certificate.GetRawCertData()) -cne $der) { throw 'Wrong endpoint' }

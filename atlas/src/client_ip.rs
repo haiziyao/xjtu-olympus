@@ -19,6 +19,8 @@ impl CampusClassifier{
         Self { campus_nets: Arc::new(campus_nets) }
     }
 
+    /// 兼容旧客户端的 request_advice 仅反映目录请求的来源，未来可能废弃。
+    /// 新客户端独立判断通道，目录有效期与网络切换无关。
     pub fn advice(&self,client_ip:IpAddr) -> RequestAdvice{
         let ip = client_ip.to_canonical();
         let is_campus = self.campus_nets.iter().any(|net| net.contains(&ip));

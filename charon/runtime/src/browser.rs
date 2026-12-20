@@ -2,8 +2,6 @@
 //! session. A one-shot privileged helper passes a listener, never the TLS key.
 use crate::{
     DesktopSession, browser_tls,
-    desktop::configured_client,
-    directory::Directory,
     logs::{Filter, Logs},
     traced_proxy,
 };
@@ -164,15 +162,14 @@ impl DesktopSession {
         ready: impl FnOnce(String),
         mut stop: tokio::sync::oneshot::Receiver<()>,
     ) -> Result<(), String> {
-        let client = configured_client().await?;
-        let snapshot = tokio::select! {
+        let dir = tokio::select! {
             _ = &mut stop => return Ok(()),
-            result = client.fetch(None) => result,
+            result = self.directory() => result?,
+        };
+        let hosts = dir.hosts();
+        if hosts.is_empty() {
+            return Err("Atlas 当前没有可用的网页服务".into());
         }
-        .map_err(|_| "Atlas 目录获取失败")?
-        .ok_or("缺少服务目录")?;
-        let (dir, hosts) = Directory::start(client, snapshot, Ipv4Addr::LOCALHOST)
-            .map_err(|_| "没有可用的网页服务")?;
         let (cfg, der) = browser_tls().map_err(|_| "无法生成临时证书")?;
         let socket = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 15353))
             .await
@@ -222,7 +219,8 @@ impl DesktopSession {
         let reader = dir.clone();
         let dns =
             DnsServer::from_socket(socket, DnsResponder::live(move || reader.zones_at(ip), 0))
-                .map_err(|_| "DNS 初始化失败")?;
+                .map_err(|_| "DNS 初始化失败")?
+                .with_miss_handler(dir.miss_handler());
         let proxy = traced_proxy(dir, self.ctx.clone(), addr, logs.clone());
         let result = tokio::select! {
             _=&mut stop=>Ok(()),

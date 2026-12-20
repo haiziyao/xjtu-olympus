@@ -12,6 +12,10 @@ use tokio::time::timeout;
 use url::{Position, Url};
 use xjtu_login_core::AccountContext;
 
+#[path = "channel.rs"]
+mod channel;
+pub use channel::Selector;
+
 #[path = "html.rs"]
 mod html;
 
@@ -19,13 +23,30 @@ const LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ForwardError {
+    route_failure: bool,
     pub status: Code,
     pub reason: &'static str,
 }
 
 impl ForwardError {
     const fn new(status: Code, reason: &'static str) -> Self {
-        Self { status, reason }
+        Self {
+            status,
+            reason,
+            route_failure: false,
+        }
+    }
+
+    const fn route(status: Code, reason: &'static str) -> Self {
+        Self {
+            status,
+            reason,
+            route_failure: true,
+        }
+    }
+
+    pub fn refresh_worthy(&self) -> bool {
+        self.route_failure
     }
 
     const fn gateway(reason: &'static str) -> Self {
@@ -33,14 +54,14 @@ impl ForwardError {
     }
 }
 
-const TIMEOUT: ForwardError = ForwardError::new(Code::GATEWAY_TIMEOUT, "等待上游响应超时");
+const TIMEOUT: ForwardError = ForwardError::route(Code::GATEWAY_TIMEOUT, "等待上游响应超时");
 const REDIRECT: ForwardError = ForwardError::gateway("上游重定向目标无效或不允许访问");
 
 fn login_error(error: xjtu_login_core::Error) -> ForwardError {
     use xjtu_login_core::Error::*;
     // 网络错误和认证异常可能带有站点信息。仅使用固定分类，不传递原始文本。
     ForwardError::gateway(match error {
-        Transport => "连接上游或发送请求失败",
+        Transport => return ForwardError::route(Code::BAD_GATEWAY, "连接上游或发送请求失败"),
         Network(_) | ProbeUnavailable => "无法连接认证服务",
         SessionExpired => "登录会话已过期",
         CredentialsRequired => "登录凭据不可用",
@@ -58,9 +79,10 @@ fn login_error(error: xjtu_login_core::Error) -> ForwardError {
 pub async fn forward(
     ctx: &AccountContext,
     endpoint: Endpoint,
-    direct: bool,
+    selector: &Selector,
     req: Request,
     hosts: &[(Endpoint, String)],
+    trace: &mut crate::logs::Trace,
 ) -> Result<Response, ForwardError> {
     // 当前部署只接受校内 10/8 中的服务。拒绝回环、本机链路和公网目标。
     if !matches!(endpoint.addr.ip(), IpAddr::V4(ip) if ip.octets()[0] == 10)
@@ -68,12 +90,41 @@ pub async fn forward(
     {
         return Err(ForwardError::gateway("上游地址或端口不在允许范围内"));
     }
-    timeout(
-        Duration::from_secs(45),
-        send(ctx, endpoint, direct, req, hosts),
-    )
+    let direct = selector.direct(ctx, endpoint).await;
+    trace.selected(endpoint, direct);
+    let retry = direct.then(|| retry_request(&req)).flatten();
+    timeout(Duration::from_secs(45), async {
+        let result = send(ctx, endpoint, direct, req, hosts).await;
+        if direct && result.as_ref().is_err_and(|err| err.refresh_worthy()) {
+            selector.failed_direct(endpoint).await;
+            if let Some(retry) = retry {
+                trace.selected(endpoint, false);
+                return send(ctx, endpoint, false, retry, hosts).await;
+            }
+        }
+        result
+    })
     .await
-    .map_err(|_| ForwardError::new(Code::GATEWAY_TIMEOUT, "转发总耗时超限"))?
+    .map_err(|_| ForwardError::route(Code::GATEWAY_TIMEOUT, "转发总耗时超限"))?
+}
+
+// Never retry a write or replay a body, even if it uses GET.
+fn retry_request(req: &Request) -> Option<Request> {
+    use http_body::Body as _;
+    if !matches!(req.method(), &Method::GET | &Method::HEAD)
+        || !req.body().is_end_stream()
+        || req.body().size_hint().exact() != Some(0)
+    {
+        return None;
+    }
+    let mut retry = Request::builder()
+        .method(req.method())
+        .uri(req.uri())
+        .version(req.version())
+        .body(Body::empty())
+        .ok()?;
+    *retry.headers_mut() = req.headers().clone();
+    Some(retry)
 }
 
 fn target(endpoint: Endpoint, uri: &Uri) -> Result<Url, Code> {
@@ -287,6 +338,26 @@ mod tests {
     }
 
     #[test]
+    fn only_empty_reads_can_fall_back() {
+        for method in ["GET", "HEAD", "POST", "DELETE", "PATCH", "PUT", "OPTIONS"] {
+            for bytes in ["", "payload"] {
+                let req = Request::builder()
+                    .method(method)
+                    .uri("/data?k=v")
+                    .body(Body::from(bytes))
+                    .unwrap();
+                assert_eq!(
+                    retry_request(&req).is_some(),
+                    bytes.is_empty() && matches!(method, "GET" | "HEAD")
+                );
+            }
+        }
+        assert!(login_error(xjtu_login_core::Error::Transport).refresh_worthy());
+        assert!(!login_error(xjtu_login_core::Error::SessionExpired).refresh_worthy());
+        assert!(!REDIRECT.refresh_worthy());
+    }
+
+    #[test]
     fn pinned_origin_and_redirects() {
         let endpoint = Endpoint {
             addr: "10.0.0.10:8080".parse().unwrap(),
@@ -348,9 +419,21 @@ mod tests {
             &[0, 255]
         );
         assert_eq!(
-            forward(&ctx, endpoint, true, Request::new(Body::empty()), &[])
-                .await
-                .unwrap_err(),
+            forward(
+                &ctx,
+                endpoint,
+                &Selector::default(),
+                Request::new(Body::empty()),
+                &[],
+                &mut crate::logs::Logs::memory().begin(
+                    endpoint.addr,
+                    "test".into(),
+                    &Method::GET,
+                    "/"
+                )
+            )
+            .await
+            .unwrap_err(),
             ForwardError::gateway("上游地址或端口不在允许范围内")
         );
         server.abort();

@@ -42,7 +42,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let initial = client.fetch(None).await?.ok_or("empty snapshot")?;
     let (directory, _) = Directory::start(client, initial, ip)?;
     let reader = directory.clone();
-    let dns = DnsServer::bind(15353, DnsResponder::live(move || reader.zones(), 0)).await?;
+    let dns = DnsServer::bind(15353, DnsResponder::live(move || reader.zones(), 0))
+        .await?
+        .with_miss_handler(directory.miss_handler());
+    let mut manual = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1())?;
+    let refresh = directory.clone();
     let reader = directory.clone();
     // Return the endpoint selected from the latest Atlas snapshot without
     // contacting a campus network or using real login credentials.
@@ -63,6 +67,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     io::stdout().write_all(&der)?;
     io::stdout().flush()?;
     tokio::select! {
+        result = async {
+            while manual.recv().await.is_some() {
+                refresh.refresh().await.map_err(io::Error::other)?;
+            }
+            Err::<(), _>(io::Error::other("Refresh control closed"))
+        } => result?,
         r=dns.serve_until(pending())=>r?,
         r=serve_https(tcp,proxy.router(),cfg,pending())=>r?,
     }

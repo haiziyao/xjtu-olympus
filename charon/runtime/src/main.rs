@@ -87,7 +87,9 @@ async fn main() -> Result<()> {
     let (dir, hosts) = Directory::start(client, snapshot, ip)?;
     let (cfg, der) = tls(&[format!("*.{SUFFIX}")], cert_file)?;
     let reader = dir.clone();
-    let dns = DnsServer::bind(port, DnsResponder::live(move || reader.zones(), 0)).await?;
+    let dns = DnsServer::bind(port, DnsResponder::live(move || reader.zones(), 0))
+        .await?
+        .with_miss_handler(dir.miss_handler());
     let logs = if probe {
         charon_runtime::logs::Logs::memory()
     } else {

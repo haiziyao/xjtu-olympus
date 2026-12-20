@@ -52,3 +52,7 @@ cargo run -p atlas -- --config atlas/atlas.local.toml
 执行 `cargo test -p atlas` 验证注册表与接口。当前注册中心提供服务发现，反向 TCP 隧道仍在规划中。
 
 [协议](../proto/README.md) · [节点上报](../hermes/README.md) · [工作区](../README.md)
+
+## 客户端兼容性
+
+`/api/v1/nodes` 和 `/api/v1/route` 返回的 `request_advice` 将来可能废弃。该字段只反映本次目录查询的来源网络。新客户端应在本机选择通道，切换网络无需刷新服务目录。

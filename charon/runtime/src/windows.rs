@@ -2,7 +2,6 @@
 //! require elevation. Neither the TLS private key nor login data leaves Rust.
 use crate::{
     DesktopSession, browser_tls,
-    desktop::configured_client,
     directory::{Directory, SUFFIX},
     logs::Logs,
     traced_proxy,
@@ -140,6 +139,12 @@ async fn watch(
     }
 }
 
+fn dns_server(udp: UdpSocket, ip: Ipv4Addr, dir: &Directory) -> std::io::Result<DnsServer> {
+    let reader = dir.clone();
+    let responder = DnsResponder::live(move || reader.zones_at(ip), 0);
+    Ok(DnsServer::from_socket(udp, responder)?.with_miss_handler(dir.miss_handler()))
+}
+
 impl DesktopSession {
     pub async fn browser(
         &self,
@@ -147,17 +152,17 @@ impl DesktopSession {
         ready: impl FnOnce(String),
         mut stop: oneshot::Receiver<()>,
     ) -> Result<(), String> {
-        let client = configured_client().await?;
-        let snapshot = tokio::select! {_=&mut stop=>return Ok(()),r=client.fetch(None)=>r}
-            .map_err(|_| "Atlas 目录获取失败")?
-            .ok_or("缺少服务目录")?;
+        let dir = tokio::select! {
+            _ = &mut stop => return Ok(()),
+            result = self.directory() => result?,
+        };
+        let hosts = dir.hosts();
+        if hosts.is_empty() {
+            return Err("Atlas 当前没有可接入的网页服务".into());
+        }
         let (ip, tcp, udp) = bind().await?;
-        let (dir, hosts) =
-            Directory::start(client, snapshot, ip).map_err(|_| "没有可接入网页服务")?;
         let (cfg, der) = browser_tls().map_err(|_| "生成站点证书失败")?;
-        let reader = dir.clone();
-        let dns = DnsServer::from_socket(udp, DnsResponder::live(move || reader.zones(), 0))
-            .map_err(|_| "DNS 初始化失败")?;
+        let dns = dns_server(udp, ip, &dir).map_err(|_| "DNS 初始化失败")?;
         let proxy = traced_proxy(dir, self.ctx.clone(), (ip, 443).into(), logs);
         tokio::select! {
         _=dns.serve_until(pending())=>Err("DNS 服务中断".into()),
@@ -174,7 +179,7 @@ mod tests {
     use charon_core::{WebProxy, atlas::AtlasClient};
     use std::sync::{
         Arc,
-        atomic::{AtomicU16, Ordering},
+        atomic::{AtomicU16, AtomicUsize, Ordering},
     };
     use std::time::Instant;
 
@@ -210,24 +215,26 @@ exit 0
     }
     const ADDED: &str = "added.hub.xjtu.cn";
 
-    async fn exercise(dir: Directory, port: Arc<AtomicU16>) -> Result<(), String> {
+    async fn exercise(
+        dir: Directory,
+        port: Arc<AtomicU16>,
+        fetches: Arc<AtomicUsize>,
+    ) -> Result<(), String> {
         // New PowerShell process on each request: no DNS override, custom root,
         // pooled TLS connection or application-level address cache.
-        for value in [18080, 19090, 0] {
+        for (value, expected) in [(18080, 2), (18080, 2), (19090, 3), (0, 4)] {
             port.store(value, Ordering::SeqCst);
-            timeout(Duration::from_secs(15), async {
-                while dir
-                    .routes()
-                    .resolve(ADDED, Instant::now())
-                    .map_or(0, |endpoint| endpoint.addr.port())
-                    != value
-                {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-            })
-            .await
-            .map_err(|_| "Atlas refresh timed out")?;
+            // First request resolves a previously unknown host. Repeating it
+            // must not fetch Atlas again. Later changes use manual refresh.
+            if value != 18080 {
+                dir.refresh().await?;
+            }
             let script = if value == 0 {
+                // Some Windows resolvers retry negative answers. Check the
+                // manual refresh count before the final DNS lookup.
+                if fetches.load(Ordering::SeqCst) != expected {
+                    return Err("Unexpected Atlas load before DNS withdrawal".into());
+                }
                 format!(
                     r#"
 for ($i = 0; $i -lt 10; $i++) {{
@@ -254,6 +261,12 @@ if ($r.Content -ne 'port-{value}') {{ exit 1 }}"#
             if !status.success() {
                 return Err(format!("Windows DNS/HTTPS failed for port {value}"));
             }
+            if value != 0 && fetches.load(Ordering::SeqCst) != expected {
+                return Err(format!(
+                    "Unexpected Atlas load for port {value}: expected {expected} calls, got {}",
+                    fetches.load(Ordering::SeqCst)
+                ));
+            }
             println!("Windows dynamic DNS/HTTPS verified for {ADDED}, port {value}");
         }
         Ok(())
@@ -265,10 +278,13 @@ if ($r.Content -ne 'port-{value}') {{ exit 1 }}"#
         let (ip, tcp, udp) = bind().await.unwrap();
         let port = Arc::new(AtomicU16::new(0));
         let stage = port.clone();
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let requests = fetches.clone();
         let atlas = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client =
             AtlasClient::new(&format!("http://{}", atlas.local_addr().unwrap()), "prod").unwrap();
         let mock = Router::new().route("/api/v1/nodes", get(move || {
+            requests.fetch_add(1, Ordering::SeqCst);
             let value = stage.load(Ordering::SeqCst);
             async move {
                 Json(serde_json::json!({"ttl":4,"nodes":[{"group":"prod","campus_ip":"10.0.0.1","services":[
@@ -279,12 +295,10 @@ if ($r.Content -ne 'port-{value}') {{ exit 1 }}"#
         }));
         tokio::spawn(async move { axum::serve(atlas, mock).await.unwrap() });
         let initial = client.fetch(None).await.unwrap().unwrap();
-        let (dir, hosts) = Directory::start(client, initial, ip).unwrap();
+        let (dir, hosts) = Directory::start(client, initial, Ipv4Addr::LOCALHOST).unwrap();
         assert_eq!(hosts, ["seed.hub.xjtu.cn"]);
         let (cfg, der) = browser_tls().unwrap();
-        let reader = dir.clone();
-        let dns =
-            DnsServer::from_socket(udp, DnsResponder::live(move || reader.zones(), 0)).unwrap();
+        let dns = dns_server(udp, ip, &dir).unwrap();
         let reader = dir.clone();
         let routes = dir.clone();
         let router = WebProxy::with_live_forwarder(
@@ -293,6 +307,10 @@ if ($r.Content -ne 'port-{value}') {{ exit 1 }}"#
                 let endpoint = routes.routes().resolve(&host, Instant::now());
                 async move {
                     let ep = endpoint.ok_or(axum::http::StatusCode::SERVICE_UNAVAILABLE)?;
+                    // The startup probe targets a healthy API with no homepage.
+                    if ep.addr.port() == 8080 {
+                        return Ok(axum::http::StatusCode::NOT_FOUND.into_response());
+                    }
                     Ok(format!("port-{}", ep.addr.port()).into_response())
                 }
             },
@@ -302,7 +320,7 @@ if ($r.Content -ne 'port-{value}') {{ exit 1 }}"#
         let (ready, started) = oneshot::channel();
         let checks = async move {
             started.await.map_err(|_| "watchdog did not start")?;
-            let result = exercise(dir, port).await;
+            let result = exercise(dir, port, fetches).await;
             let _ = tx.send(());
             result
         };

@@ -1,6 +1,6 @@
 [package]
 name = "charon-app"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license-file = "LICENSE"
 publish = false
@@ -21,3 +21,7 @@ tauri-build = { version = "2.7", features = [] }
 
 [target.'cfg(windows)'.dependencies]
 windows = {version = "0.62", features = ["Win32_UI_Shell"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tauri-plugin-updater = "2.14"
+tauri-plugin-dialog = "2.8"

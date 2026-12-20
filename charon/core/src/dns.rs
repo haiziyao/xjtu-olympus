@@ -37,6 +37,16 @@ impl DnsResponder {
     /// 对收到的响应、截断包或无法完整解析的消息返回 `None`。
     /// 域外查询返回 REFUSED，不转发到其他解析器。
     pub fn respond(&self, packet: &[u8]) -> Option<Vec<u8>> {
+        self.respond_checked(packet, &mut None)
+    }
+
+    // The UDP server can defer a validated, in-zone negative reply until the
+    // asynchronous catalog lookup completes. Plain respond() remains pure.
+    pub(crate) fn respond_checked(
+        &self,
+        packet: &[u8],
+        missing: &mut Option<String>,
+    ) -> Option<Vec<u8>> {
         if packet.len() > u16::MAX as usize {
             return None;
         }
@@ -75,13 +85,18 @@ impl DnsResponder {
             if unsupported_version {
                 reply.set_response_code(ResponseCode::BADVERS);
             } else {
-                self.answer(&query, &mut reply)?;
+                self.answer(&query, &mut reply, missing)?;
             }
         }
         reply.to_vec().ok()
     }
 
-    fn answer(&self, query: &Query, reply: &mut Message) -> Option<()> {
+    fn answer(
+        &self,
+        query: &Query,
+        reply: &mut Message,
+        missing: &mut Option<String>,
+    ) -> Option<()> {
         let name = query.name();
         // DNS 标签可包含原始点号；拒绝将一个标签误拆成两个私有域标签。
         if query.query_class() != DNSClass::IN
@@ -110,6 +125,19 @@ impl DnsResponder {
                 return Some(());
             }
             Lookup::UnknownService if name != &apex => {
+                if matches!(
+                    query.query_type(),
+                    RecordType::A | RecordType::AAAA | RecordType::HTTPS
+                ) && let Some((label, suffix)) = host.trim_end_matches('.').split_once('.')
+                    && suffix.eq_ignore_ascii_case(zone.suffix())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    *missing = Some(host.trim_end_matches('.').to_ascii_lowercase());
+                }
                 reply.set_response_code(ResponseCode::NXDomain);
             }
             _ => {}

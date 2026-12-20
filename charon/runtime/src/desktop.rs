@@ -1,9 +1,6 @@
 //! 桌面端的短时探测仅占用一个动态回环端口，不注册系统代理、DNS 或证书。
 use crate::{directory::Directory, logs::Logs, tls, traced_proxy};
-use charon_core::{
-    atlas::{AtlasClient, Snapshot},
-    serve_https,
-};
+use charon_core::{atlas::AtlasClient, serve_https};
 use reqwest::{Certificate, Client, redirect::Policy};
 use std::{
     future::pending,
@@ -26,6 +23,7 @@ pub(crate) async fn configured_client() -> Result<AtlasClient, String> {
 
 pub struct DesktopSession {
     pub(crate) ctx: AccountContext,
+    directory: tokio::sync::Mutex<Option<Directory>>,
 }
 
 impl DesktopSession {
@@ -43,7 +41,10 @@ impl DesktopSession {
             .to_owned()
         })?;
         ctx.forget_password();
-        Ok(Self { ctx })
+        Ok(Self {
+            ctx,
+            directory: Default::default(),
+        })
     }
 
     pub async fn probe(&self, logs: Logs) -> Result<(), String> {
@@ -51,27 +52,48 @@ impl DesktopSession {
         result
     }
 
-    /// Use one snapshot for the displayed services and the probe targets.
-    pub async fn probe_catalog(&self, logs: Logs) -> Result<(Catalog, Result<(), String>), String> {
+    async fn load_directory(&self, manual: bool) -> Result<Directory, String> {
+        let mut cached = self.directory.lock().await;
+        if let Some(dir) = cached.as_ref() {
+            if manual {
+                dir.refresh().await?;
+            }
+            return Ok(dir.clone());
+        }
         let client = configured_client().await?;
         let snapshot = client
             .fetch(None)
             .await
             .map_err(|_| "获取 Atlas 服务目录失败")?
             .ok_or("Atlas 未返回服务目录")?;
-        let catalog = catalog::summarize(&snapshot);
-        let result = self.probe_snapshot(logs, client, snapshot).await;
+        let (dir, _) =
+            Directory::start(client, snapshot, Ipv4Addr::LOCALHOST).map_err(|_| "服务目录无效")?;
+        *cached = Some(dir.clone());
+        Ok(dir)
+    }
+    pub async fn directory(&self) -> Result<Directory, String> {
+        self.load_directory(false).await
+    }
+    pub async fn reset_directory(&self) {
+        self.directory.lock().await.take();
+    }
+    pub async fn cached_catalog(&self) -> Result<Catalog, String> {
+        let cached = self.directory.lock().await;
+        let dir = cached.as_ref().ok_or("尚未加载目录")?;
+        Ok(catalog::summarize(&dir.snapshot()))
+    }
+    pub async fn probe_catalog(&self, logs: Logs) -> Result<(Catalog, Result<(), String>), String> {
+        let dir = self.load_directory(true).await?;
+        let catalog = catalog::summarize(&dir.snapshot());
+        let result = self.probe_snapshot(logs, dir).await;
         Ok((catalog, result))
     }
 
-    async fn probe_snapshot(
-        &self,
-        logs: Logs,
-        client: AtlasClient,
-        snapshot: Snapshot,
-    ) -> Result<(), String> {
-        let (dir, hosts) = Directory::start(client, snapshot, Ipv4Addr::LOCALHOST)
-            .map_err(|_| "Atlas 当前没有可用的网页服务")?;
+    async fn probe_snapshot(&self, logs: Logs, dir: Directory) -> Result<(), String> {
+        let hosts = dir.hosts();
+        if hosts.is_empty() {
+            return Err("Atlas 当前没有可用的网页服务".into());
+        }
         let (cfg, der) = tls(&hosts, None).map_err(|_| "生成临时证书失败")?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await

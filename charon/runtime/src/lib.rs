@@ -11,7 +11,7 @@ pub use desktop::{DEFAULT_ATLAS_URL, DesktopSession};
 use std::{fs, io::Write, net::SocketAddr, sync::Arc};
 
 type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
-#[cfg(any(windows, target_os = "macos", test))]
+#[cfg(any(windows, target_os = "macos"))]
 fn browser_tls() -> Result<(Arc<rustls::ServerConfig>, Vec<u8>)> {
     tls(&[format!("*.{}", directory::SUFFIX)], None)
 }
@@ -71,10 +71,13 @@ pub fn traced_proxy(
     addr: SocketAddr,
     logs: logs::Logs,
 ) -> WebProxy {
+    let selector = transport::Selector::default();
     let reader = dir.clone();
     WebProxy::with_live_forwarder(
         move || reader.zones(),
         move |host, req| {
+            let selector = selector.clone();
+            let dir = dir.clone();
             let ctx = ctx.clone();
             let routes = dir.routes();
             let mut trace = logs.begin(addr, host.clone(), req.method(), req.uri().path());
@@ -85,12 +88,17 @@ pub fn traced_proxy(
                         "服务已下线或 Atlas 目录过期",
                     ));
                 };
-                trace.selected(ep, routes.direct);
+
                 let response =
-                    transport::forward(&ctx, ep, routes.direct, req, &routes.names).await;
+                    transport::forward(&ctx, ep, &selector, req, &routes.names, &mut trace).await;
                 match response {
                     Ok(response) => Ok(trace.response(response)),
-                    Err(error) => Err(trace.fail(error.status, error.reason)),
+                    Err(error) => {
+                        if error.refresh_worthy() {
+                            dir.report_failure();
+                        }
+                        Err(trace.fail(error.status, error.reason))
+                    }
                 }
             }
         },

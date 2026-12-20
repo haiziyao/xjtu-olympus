@@ -18,6 +18,7 @@ concurrency:
 jobs:
   publish:
     if: github.ref == 'refs/heads/main'
+    environment: charon-release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -44,6 +45,22 @@ jobs:
           pattern: charon-app-*-release
           path: dist
           merge-multiple: true
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - name: Install pinned release signer
+        run: npm install --prefix "$RUNNER_TEMP/signing" --no-save --ignore-scripts @tauri-apps/cli@2.13.1
+      - name: Sign desktop updates
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.CHARON_SIGNING_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: |
+          set -euo pipefail
+          cd dist
+          for f in Charon-Windows-x64-Setup.exe Charon-{aarch64,x86_64}-apple-darwin.app.tar.gz; do
+            test -s "$f" && test ! -L "$f" || exit 1
+            "$RUNNER_TEMP/signing/node_modules/.bin/tauri" signer sign --app-version "$VERSION" "$f" >/dev/null
+          done
       - name: Verify packages and publish
         run: |
           set -euo pipefail
@@ -52,6 +69,12 @@ jobs:
           for f in "${files[@]}"; do test -s "$f" && test ! -L "$f" || exit 1; done
           for f in *.zip; do unzip -tq "$f"; done
           tar -tzf "${files[3]}" >/dev/null
+          for f in Charon-{aarch64,x86_64}-apple-darwin.app.tar.gz; do
+            tar -tzf "$f" >/dev/null
+            files+=("$f" "$f.sig")
+          done
+          python3 ../charon/app/scripts/update-manifest.py
+          files+=(Charon-Windows-x64-Setup.exe.sig latest.json)
           sha256sum "${files[@]}" > SHA256SUMS.txt
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           gh release create "charon-v$VERSION" --target "$GITHUB_SHA" --latest \

@@ -7,7 +7,7 @@
 
 [![MIT + NO CLAUDE](https://img.shields.io/badge/License-MITNC--1.0-b31b1b)](LICENSE)
 
-Charon 让你在常用浏览器里打开校内服务。以 OpenLife 为例，在校内和校外都使用 `https://openlife.hub.xjtu.cn/`，由 Charon 根据 Atlas 的建议选择直连或学校 WebVPN。
+Charon 让你在常用浏览器里打开校内服务。以 OpenLife 为例，在校内和校外都使用 `https://openlife.hub.xjtu.cn/`，由 Charon 根据本机网络选择直连或学校 WebVPN。
 
 **[第一次接入](#第一次接入) · [排查连接问题](#排查连接问题) · [账号与配置](#账号与配置) · [从源码构建](#从源码构建)**
 

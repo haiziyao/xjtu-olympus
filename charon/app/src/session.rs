@@ -302,6 +302,9 @@ pub async fn save_atlas(state: State<'_, AppState>, address: String) -> Response
     spawn_blocking(move || desktop::save_atlas(&address))
         .await
         .map_err(|_| "无法写入 Atlas 配置")??;
+    if let Some((_, session)) = account.as_ref() {
+        session.reset_directory().await;
+    }
     preferences(&account, String::new()).await
 }
 

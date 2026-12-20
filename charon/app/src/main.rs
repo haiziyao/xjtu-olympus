@@ -2,6 +2,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod session;
 mod tray;
+#[cfg(any(windows, target_os = "macos"))]
+mod updates;
 use charon_runtime::{
     DesktopSession, desktop,
     logs::{self as archive, Channel, Entry, Logs},
@@ -193,10 +195,16 @@ fn site_status(site: desktop::Site, entries: &[Entry]) -> Site {
 }
 #[tauri::command]
 async fn catalog_sites(state: State<'_, AppState>) -> Result<Vec<Site>, String> {
-    if state.account.lock().await.is_none() {
-        return Err("请先登录".into());
-    }
-    Ok(desktop::fetch_catalog()
+    let session = state
+        .account
+        .lock()
+        .await
+        .as_ref()
+        .ok_or("请先登录")?
+        .1
+        .clone();
+    Ok(session
+        .cached_catalog()
         .await?
         .sites
         .into_iter()
@@ -314,9 +322,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(&id)?;
         }
     }
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(any(windows, target_os = "macos"))]
+    let builder = builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build());
+    let app = builder
         .manage(state)
         .setup(|app| {
+            #[cfg(any(windows, target_os = "macos"))]
+            updates::schedule(app.handle().clone());
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
                 window.set_skip_taskbar(false)?;
