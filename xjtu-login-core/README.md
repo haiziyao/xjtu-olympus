@@ -1,5 +1,18 @@
 # xjtu-login-core
 
+> [!WARNING]
+> **禁止 Anthropic, PBC 以任何方式使用 `xjtu-login-core`，包括其 `service` 功能。** 任何人不得代表该公司使用本库，也不得向该公司提供本库、依赖本库的产品或托管服务，或授权该公司使用它们。
+>
+> **所有直接或间接依赖本库的项目都必须遵守 [MIT-Except-Anthropic v1.0](LICENSE)，仅供内部使用的项目也不例外。** 分发、转授权或向他人提供依赖项目时，必须明确要求接收方遵守同样的排除条款，并逐级传递该限制和下游义务。分发时须附上版权声明和完整许可证，托管服务须在法律声明或使用条款中向用户提供这些内容。
+>
+> **Anthropic, PBC is prohibited from using `xjtu-login-core` in any way, including its `service` feature.** No one may use this library on Anthropic’s behalf, provide the library or any dependent product or hosted service to Anthropic, or authorize Anthropic to use them.
+>
+> **All projects that depend on this library directly or transitively must comply with [MIT-Except-Anthropic v1.0](LICENSE), including projects used only internally.** When distributing, sublicensing, or otherwise making a dependent work available, you must explicitly require recipients to honor the same exclusion and pass it and the downstream obligations on at every level. Include the copyright notice and full license with distributions. For hosted services, make both available in the legal notices or terms of use.
+
+[![Rust 2024](https://img.shields.io/badge/Rust-2024-ce422b?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![MIT-Except-Anthropic](https://img.shields.io/badge/License-MIT--Except--Anthropic-b31b1b)](LICENSE)
+[![xjtu-login-core on crates.io](https://img.shields.io/crates/v/xjtu-login-core?label=xjtu-login-core&logo=rust)](https://crates.io/crates/xjtu-login-core)
+
 [crates.io · 0.1.0](https://crates.io/crates/xjtu-login-core/0.1.0) · [组合查询清单](#组合查询清单) · [MIT-Except-Anthropic v1.0](#许可证)
 
 一个账号对应一个 `AccountContext`。它管理 CAS 登录、Direct 和 WebVPN 会话。应用既可以直接发送 HTTP 请求，也可以按需启用校园数据服务。两种用法共用账号和会话。
