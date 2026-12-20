@@ -97,17 +97,22 @@ def run(binary):
             ctx.verify_mode = ssl.CERT_NONE
             helper.resolver(stack, journal)
 
-            def endpoint(name):
-                if lookup(name) != {ip}:
+            def endpoint(name, cached=False):
+                if not cached and lookup(name) != {ip}:
                     return None
                 connection = HTTPSConnection(name, context=ctx, timeout=3)
                 try:
-                    connection.connect()
+                    if cached:
+                        raw = socket.create_connection((ip, 443), timeout=3)
+                        connection.sock = ctx.wrap_socket(raw, server_hostname=name)
+                    else:
+                        connection.connect()
                     assert connection.sock.getpeername()[0] == ip
                     if connection.sock.getpeercert(binary_form=True) != der:
                         raise ssl.SSLCertVerificationError('Unexpected Charon leaf')
                     connection.request('GET', '/')
-                    return connection.getresponse().read().decode()
+                    response = connection.getresponse()
+                    return response.status if cached else response.read().decode()
                 finally:
                     connection.close()
 
@@ -124,7 +129,18 @@ def run(binary):
             Atlas.port = None
             child.send_signal(signal.SIGUSR1)
             until(lambda: Atlas.requests >= 4, 'Removal refresh did not reach Atlas')
-            until(lambda: not lookup(NEW), 'Removed service still resolves')
+            # OS and browser caches can outlive a TTL=0 response. Check the
+            # actual DNS answer and independently exercise a stale connection.
+            def withdrawn():
+                reply = subprocess.check_output([
+                    '/usr/bin/dig', '@127.0.0.1', '-p', '15353', NEW + '.', 'A',
+                    '+noedns', '+tries=1', '+time=2', '+noall', '+comments'
+                ], text=True, timeout=4)
+                return 'status: NXDOMAIN' in reply and 'ANSWER: 0' in reply
+
+            until(withdrawn, 'Removed service still published in Charon DNS')
+            assert endpoint(NEW, cached=True) == 421, 'Cached IP still forwarded'
+            print('System lookup after withdrawal:', lookup(NEW))
             assert endpoint(BASE) == '10.12.0.5:8080' and child.poll() is None
         assert not journal.data and not helper.RESOLVER.exists()
         assert ip not in helper.addresses('lo0')
