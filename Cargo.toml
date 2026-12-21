@@ -8,6 +8,7 @@ members = [
     "demo",
     "charon/core",
     "charon/app",
+    "charon/transport",
 ]
 
 [workspace.dependencies]

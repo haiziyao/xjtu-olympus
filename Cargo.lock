@@ -530,6 +530,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "charon-transport"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body",
+ "reqwest 0.12.28",
+ "tokio",
+ "url",
+ "xjtu-charon-core",
+ "xjtu-login-core 0.1.1",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"

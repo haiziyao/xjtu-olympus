@@ -450,6 +450,14 @@ fn expand(first: NaiveDate, r: DateRange, list: Vec<RawClass>) -> Result<Vec<Cla
 }
 impl Attendance<'_> {
     pub async fn classes(&self, r: DateRange) -> Result<Vec<Class>> {
+        Ok(self.classes_with_terms(r).await?.0)
+    }
+
+    /// Return the server's calendar even when there are no classes that week.
+    pub async fn classes_with_terms(
+        &self,
+        r: DateRange,
+    ) -> Result<(Vec<Class>, Vec<(NaiveDate, NaiveDate)>)> {
         let site = if self.0.graduate {
             SsoSite::Postgraduate
         } else {
@@ -466,14 +474,14 @@ impl Attendance<'_> {
             .read(|client, value| get(client, "semesters", value))
             .await?;
         let mut out = vec![];
-        let mut matched = false;
+        let mut terms = Vec::new();
         for s in rows(&sem, &["data"])? {
             let first = date(&required(&s, "startDate")?)?;
             let end = date(&required(&s, "endDate")?)?;
             if first > r.end || end < r.start {
                 continue;
             }
-            matched = true;
+            terms.push((first, end));
             let id = required(&s, "semesterId")?;
             let mut weekly = token
                 .read(|client, value| get(client, "weekly", value).query(&[("semesterId", &id)]))
@@ -482,10 +490,10 @@ impl Attendance<'_> {
                 .map_err(|_| Error::Schema("课表"))?;
             out.extend(expand(first, r, list)?);
         }
-        if !matched {
+        if terms.is_empty() {
             return Err(Error::Input("所选日期无课表学期"));
         }
-        Ok(out)
+        Ok((out, terms))
     }
 }
 

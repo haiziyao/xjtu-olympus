@@ -1,4 +1,4 @@
-//! 带来源的校园只读数据。应用持有账号，所有请求共享同一个 AccountContext。
+//! 带来源的校园数据。图书馆写操作需单独准备并确认。应用持有账号，所有请求共享同一个 AccountContext。
 //!
 //! 通过 `service` 特性启用。按需选择站点、领域或组合查询。
 //!
@@ -15,6 +15,8 @@ mod academic;
 mod campus;
 mod composite;
 mod learning;
+mod library;
+pub use library::{Library, ReservationDesk};
 mod public;
 mod token;
 
