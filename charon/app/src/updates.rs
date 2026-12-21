@@ -266,6 +266,11 @@ mod signed {
     }
 
     async fn offer(app: &AppHandle, update: Update) {
+        #[cfg(target_os = "macos")]
+        if let Err(reason) = crate::mac_install::before_update() {
+            report(app, reason);
+            return;
+        }
         let (tx, rx) = tokio::sync::oneshot::channel();
         app.dialog()
         .message(format!("发现 Charon {}。确认后将下载并验证签名，停止当前接入，安装并重启应用。请先保存正在进行的工作。", update.version))
@@ -294,17 +299,29 @@ mod signed {
             notify(app, "未能确认接入已停止，本次更新已取消。");
             return;
         }
-        if tauri::async_runtime::spawn_blocking(move || update.install(bytes))
-            .await
-            .is_ok_and(|result| result.is_ok())
-        {
-            app.restart();
-        }
+        let result = tauri::async_runtime::spawn_blocking(move || update.install(bytes)).await;
+        let reason = match result {
+            Ok(Ok(())) => app.restart(),
+            Ok(Err(tauri_plugin_updater::Error::Io(e))) => {
+                format!("安装失败，文件操作错误（{}）。", e.kind())
+            }
+            Ok(Err(_)) => "安装失败，更新器未能安装已下载的版本。".to_string(),
+            Err(_) => "安装任务意外中断。".to_string(),
+        };
         state.exiting.store(false, Ordering::Release);
-        notify(
-            app,
-            "安装失败。请从 GitHub Releases 手动更新，或重新启动接入。",
-        );
+        let hint = if was_active {
+            "浏览器接入已停止，可在概览中重新启动。"
+        } else {
+            ""
+        };
+        report(app, &format!("{reason}{hint}请从官网下载并手动安装。"));
+    }
+
+    fn report(app: &AppHandle, text: &str) {
+        if let Ok(dir) = directory(app) {
+            let _ = record(&dir, text);
+        }
+        notify(app, text);
     }
 
     fn notify(app: &AppHandle, text: &str) {

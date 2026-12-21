@@ -76,6 +76,10 @@ mod unix {
 
     pub(super) fn change(desired: Option<bool>) -> io::Result<bool> {
         let exe = env::current_exe()?;
+        #[cfg(target_os = "macos")]
+        if desired == Some(true) {
+            crate::mac_install::check(&exe).map_err(io::Error::other)?;
+        }
         let path = exe
             .to_str()
             .filter(|s| !s.chars().any(char::is_control))

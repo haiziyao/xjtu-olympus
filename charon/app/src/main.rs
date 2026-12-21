@@ -1,5 +1,7 @@
 #![deny(unsafe_code)]
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#[cfg(target_os = "macos")]
+mod mac_install;
 mod session;
 mod tray;
 mod updates;
