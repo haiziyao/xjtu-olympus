@@ -31,6 +31,12 @@
 
 [通道选择](src/transport/channel.rs) 根据本机网络决定直连或 WebVPN。[转发层](src/transport.rs) 分离浏览器与校园认证通道的 Cookie 和 Authorization。只有无请求体的 GET、HEAD 在直连故障时允许换路重试一次。请求体与需要还原的 HTML 上限均为 8 MiB。
 
+### 浏览器缓存
+
+直连和 WebVPN 使用相同的缓存规则。站点可为带版本号的静态资源返回 `Cache-Control: public, max-age=31536000, immutable`。Charon 将 `public` 改为 `private`，保留有效期、Age、ETag、Last-Modified 和 Vary，允许浏览器复用资源和发起条件请求。Charon 不在本地另存响应体。
+
+仅对 GET / HEAD 的静态资源（脚本、样式、图片、字体、Wasm 和二进制文件）及其 304 响应放行。要求上游明确指定 `public` 和 `max-age`，且不含会话相关字段或不支持的缓存指令。HTML、JSON、携带 Set-Cookie 的响应及重定向等继续使用 `private, no-store`。浏览器缓存可能跨账号保留，站点不得将个性化内容标为公开静态资源。
+
 ## 系统接入与日志
 
 | 平台 | 浏览器接入 | 日志目录 |

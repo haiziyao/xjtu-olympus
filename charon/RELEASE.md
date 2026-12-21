@@ -1,8 +1,9 @@
-## 0.1.4
+## 0.1.5
 
-- 调整登录页字号、间距和密码输入框，支持查看刚输入的密码。保留左侧插画和本机明文保存提示。
-- 固定窗口内容、侧栏、标题和统计区域，站点列表、请求日志、详情与设置各自滚动，限制触控板滑到边缘时的整页回弹。
-- [阿里云下载 Windows 安装包](https://xjtu-launcher.cn/download/v0.1.4/Charon-Windows-x64-Setup.exe)
+- 修复直连和 WebVPN 转发时浏览器无法复用公开静态资源的问题。脚本、样式、字体、图片和静态二进制文件按站点明确指定的有效期缓存，支持 ETag 和 304 重新验证。
+- HTML、JSON、设置 Cookie 的响应及未明确允许缓存的内容仍禁止存储。站点应仅为各账号共用的文件设置公开缓存。
+- Mac 首次安装使用 DMG。应用仅有临时签名，未经 Apple 公证。
+- [阿里云下载 Windows 安装包](https://xjtu-launcher.cn/download/v0.1.5/Charon-Windows-x64-Setup.exe)
 
 登录校园账号即可连接默认 Atlas，无需填写服务密钥。在「概览」点击「启动接入」，授权后用日常浏览器打开 [OpenLife](https://openlife.hub.xjtu.cn/)。可以从菜单栏或托盘恢复服务模式下的窗口。
 

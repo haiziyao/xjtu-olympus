@@ -157,6 +157,83 @@ fn copy_headers(headers: &HeaderMap, allowed: &[&'static str]) -> HeaderMap {
     result
 }
 
+// Login Core attaches credentials outside the browser. Only explicitly public
+// assets may outlive that session, and only in the browser's private cache.
+fn browser_cache(method: &Method, status: Code, headers: &HeaderMap) -> Option<HeaderValue> {
+    if !matches!(*method, Method::GET | Method::HEAD)
+        || !matches!(status, Code::OK | Code::NOT_MODIFIED)
+        || headers.contains_key(header::SET_COOKIE)
+        || headers.contains_key(header::CONTENT_DISPOSITION)
+    {
+        return None;
+    }
+    for value in headers.get_all(header::VARY) {
+        for key in value.to_str().ok()?.split(',') {
+            if !matches!(
+                key.trim().to_ascii_lowercase().as_str(),
+                "accept" | "accept-encoding" | "accept-language"
+            ) {
+                return None;
+            }
+        }
+    }
+    let mut types = headers.get_all(header::CONTENT_TYPE).iter();
+    if let Some(value) = types.next() {
+        let mime = value
+            .to_str()
+            .ok()?
+            .split(';')
+            .next()?
+            .trim()
+            .to_ascii_lowercase();
+        if types.next().is_some()
+            || !(mime.starts_with("image/")
+                || mime.starts_with("font/")
+                || matches!(
+                    mime.as_str(),
+                    "text/css"
+                        | "text/javascript"
+                        | "application/javascript"
+                        | "application/wasm"
+                        | "application/octet-stream"
+                ))
+        {
+            return None;
+        }
+    } else if status != Code::NOT_MODIFIED {
+        return None;
+    }
+
+    let mut public = false;
+    let mut age = None;
+    let mut policy = String::from("private");
+    for value in headers.get_all(header::CACHE_CONTROL) {
+        for item in value.to_str().ok()?.split(',') {
+            let item = item.trim().to_ascii_lowercase();
+            match item.as_str() {
+                "public" => {
+                    public = true;
+                    continue;
+                }
+                "immutable" | "must-revalidate" | "no-transform" => {}
+                _ => {
+                    let seconds = item.strip_prefix("max-age=")?;
+                    if age.is_some() || !seconds.bytes().all(|b| b.is_ascii_digit()) {
+                        return None;
+                    }
+                    age = Some(seconds.parse::<u64>().ok()?);
+                }
+            }
+            policy.push_str(", ");
+            policy.push_str(&item);
+        }
+    }
+    if !public || age.is_none() {
+        return None;
+    }
+    HeaderValue::from_str(&policy).ok()
+}
+
 async fn send(
     ctx: &AccountContext,
     endpoint: Endpoint,
@@ -195,6 +272,8 @@ async fn send(
         &[
             "accept",
             "accept-language",
+            "cache-control",
+            "pragma",
             "content-type",
             "range",
             "if-range",
@@ -228,6 +307,7 @@ async fn send(
         .map_err(login_error)?;
     let mut response = Response::new(Body::empty());
     *response.status_mut() = upstream.status();
+    let no_store = HeaderValue::from_static("private, no-store");
     if matches!(upstream.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
         let next = xjtu_login_core::redirect_target(&upstream).map_err(|_| REDIRECT)?;
         let value = if next.origin() == url.origin() {
@@ -242,6 +322,9 @@ async fn send(
             .map_err(|_| REDIRECT)?
         };
         response.headers_mut().insert(header::LOCATION, value);
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, no_store);
         return Ok(response);
     }
     *response.headers_mut() = copy_headers(
@@ -255,6 +338,8 @@ async fn send(
             "content-range",
             "etag",
             "last-modified",
+            "age",
+            "date",
             "vary",
             "content-security-policy",
             "x-content-type-options",
@@ -263,7 +348,7 @@ async fn send(
     );
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
+        browser_cache(&parts.method, upstream.status(), upstream.headers()).unwrap_or(no_store),
     );
     let is_html = upstream
         .headers()
@@ -372,6 +457,108 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_explicitly_public_static_assets_are_reusable() {
+        let mut h = HeaderMap::new();
+        let allowed = |h: &HeaderMap| browser_cache(&Method::GET, Code::OK, h).is_some();
+        h.insert("content-type", "text/css".parse().unwrap());
+        assert!(!allowed(&h));
+        h.insert("cache-control", "Public, max-age=3600".parse().unwrap());
+        h.append("cache-control", "immutable".parse().unwrap());
+        for mime in [
+            "text/css",
+            "application/octet-stream",
+            "font/woff2",
+            "image/png",
+            "text/javascript; charset=utf-8",
+            "application/wasm",
+        ] {
+            h.insert("content-type", mime.parse().unwrap());
+            assert!(allowed(&h));
+        }
+        assert!(browser_cache(&Method::HEAD, Code::OK, &h).is_some());
+        assert!(browser_cache(&Method::POST, Code::OK, &h).is_none());
+        assert!(browser_cache(&Method::GET, Code::FORBIDDEN, &h).is_none());
+        for (name, value) in [
+            ("vary", "Accept, Cookie"),
+            ("vary", "*"),
+            ("vary", "Authorization"),
+            ("set-cookie", "sid=value"),
+            ("content-disposition", "attachment"),
+            ("cache-control", "private"),
+            ("cache-control", "no-cache"),
+            ("cache-control", "no-store"),
+            ("cache-control", "max-age=0"),
+        ] {
+            let mut other = h.clone();
+            other.append(name, value.parse().unwrap());
+            assert!(!allowed(&other));
+        }
+        for mime in ["text/html", "application/json", "text/plain"] {
+            h.insert("content-type", mime.parse().unwrap());
+            assert!(!allowed(&h));
+        }
+    }
+
+    #[tokio::test]
+    async fn browser_can_revalidate_an_opaque_asset() {
+        let ctx = AccountContext::builder(Account::new("test", "test".into()).unwrap())
+            .device_name("test")
+            .build()
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Endpoint {
+            addr: listener.local_addr().unwrap(),
+            https: false,
+        };
+        let router = Router::new().route(
+            "/asset",
+            get(|req: Request| async move {
+                let mut response = Response::new(Body::empty());
+                if req.headers().contains_key("if-none-match") {
+                    assert_eq!(req.headers()["if-none-match"], r#""v1""#);
+                    assert_eq!(req.headers()["cache-control"], "no-cache");
+                    *response.status_mut() = Code::NOT_MODIFIED;
+                } else {
+                    response
+                        .headers_mut()
+                        .insert("content-type", "application/octet-stream".parse().unwrap());
+                    *response.body_mut() = Body::from("asset");
+                }
+                for (name, value) in [
+                    ("etag", r#""v1""#),
+                    ("cache-control", "public, max-age=31536000, immutable"),
+                    ("vary", "Accept-Encoding"),
+                    ("age", "90"),
+                ] {
+                    response.headers_mut().insert(name, value.parse().unwrap());
+                }
+                response
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        for status in [Code::OK, Code::NOT_MODIFIED] {
+            let mut req = Request::builder().uri("/asset");
+            if status == Code::NOT_MODIFIED {
+                req = req
+                    .header("if-none-match", r#""v1""#)
+                    .header("cache-control", "no-cache");
+            }
+            let res = send(&ctx, endpoint, true, req.body(Body::empty()).unwrap(), &[])
+                .await
+                .unwrap();
+            assert_eq!(res.status(), status);
+            assert_eq!(
+                res.headers()["cache-control"],
+                "private, max-age=31536000, immutable"
+            );
+            assert_eq!(res.headers()["age"], "90");
+            assert_eq!(res.headers()["vary"], "Accept-Encoding");
+            assert_eq!(res.headers()["etag"], r#""v1""#);
+        }
+        server.abort();
+    }
+
     #[tokio::test]
     async fn direct_resource_is_streamed_without_credentials() {
         let ctx = AccountContext::builder(Account::new("test", "test".into()).unwrap())
@@ -394,6 +581,7 @@ mod tests {
                     [
                         ("content-type", "image/png"),
                         ("set-cookie", "sid=private"),
+                        ("cache-control", "public, max-age=3600"),
                         ("x-token", "private"),
                     ],
                     vec![0u8, 255],
@@ -410,6 +598,7 @@ mod tests {
             .unwrap();
         let response = send(&ctx, endpoint, true, req, &[]).await.unwrap();
         assert_eq!(response.headers()["content-type"], "image/png");
+        assert_eq!(response.headers()["cache-control"], "private, no-store");
         assert!(!response.headers().contains_key("set-cookie"));
         assert!(!response.headers().contains_key("x-token"));
         assert_eq!(
