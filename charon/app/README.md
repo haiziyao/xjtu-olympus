@@ -18,7 +18,7 @@ Charon 让你在常用浏览器里打开校内服务。以 OpenLife 为例，在
 | 文件 | 打开方式 |
 |---|---|
 | `Charon-Windows-x64-Setup.exe` | 安装到当前用户的 Windows 环境，从开始菜单打开 Charon。 |
-| `Charon-*-apple-darwin.zip` | Apple 芯片选择 aarch64，Intel 选择 x86_64。解压后打开 Charon.app。 |
+| `Charon-*-apple-darwin.dmg` | Apple 芯片选择 aarch64，Intel 选择 x86_64。打开 DMG，将 Charon 拖到「应用程序」后启动。 |
 | `Charon-x86_64-unknown-linux-gnu.tar.gz` | 解压后运行 charon-app。 |
 
 下面的步骤适用于当前源码构建的桌面端。

@@ -65,9 +65,8 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          files=(Charon-Windows-x64-Setup.exe Charon-aarch64-apple-darwin.zip Charon-x86_64-apple-darwin.zip Charon-x86_64-unknown-linux-gnu.tar.gz)
+          files=(Charon-Windows-x64-Setup.exe Charon-aarch64-apple-darwin.dmg Charon-x86_64-apple-darwin.dmg Charon-x86_64-unknown-linux-gnu.tar.gz)
           for f in "${files[@]}"; do test -s "$f" && test ! -L "$f" || exit 1; done
-          for f in *.zip; do unzip -tq "$f"; done
           tar -tzf "${files[3]}" >/dev/null
           for f in Charon-{aarch64,x86_64}-apple-darwin.app.tar.gz; do
             tar -tzf "$f" >/dev/null

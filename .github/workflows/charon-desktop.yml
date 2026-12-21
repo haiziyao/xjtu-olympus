@@ -72,7 +72,7 @@ jobs:
         run: |
           CHARON_UI_BUILT=1 bash charon/app/scripts/package-macos.sh "$PROFILE" "$TARGET"
           mkdir -p dist
-          ditto -c -k --keepParent target/desktop/Charon.app "dist/Charon-$TARGET.zip"
+          bash charon/app/scripts/package-dmg.sh target/desktop/Charon.app "$TARGET" dist
           tar -czf "dist/Charon-$TARGET.app.tar.gz" -C target/desktop Charon.app
 
       - name: Verify macOS live service discovery and cleanup
