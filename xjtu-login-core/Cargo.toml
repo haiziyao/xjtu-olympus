@@ -1,6 +1,6 @@
 [package]
 name = "xjtu-login-core"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 description = "XJTU account sessions and authenticated HTTP access over Direct and WebVPN"
 license-file = "LICENSE"

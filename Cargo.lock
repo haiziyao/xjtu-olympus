@@ -525,7 +525,7 @@ dependencies = [
  "url",
  "windows",
  "xjtu-charon-core",
- "xjtu-login-core 0.1.1",
+ "xjtu-login-core 0.2.0",
  "zeroize",
 ]
 
@@ -893,7 +893,7 @@ dependencies = [
  "rpassword",
  "tempfile",
  "tokio",
- "xjtu-login-core 0.1.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "xjtu-login-core 0.1.1",
 ]
 
 [[package]]
@@ -6325,14 +6325,14 @@ dependencies = [
 [[package]]
 name = "xjtu-login-core"
 version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7a285190b0d340ddd9d2b68201e04cdb019a11cc18abec96cef6dbfc5aa7025"
 dependencies = [
  "aes",
- "axum",
  "base64 0.22.1",
  "cfb-mode",
  "chrono",
  "hex",
- "http",
  "rand 0.8.8",
  "regex",
  "reqwest 0.12.28",
@@ -6350,15 +6350,15 @@ dependencies = [
 
 [[package]]
 name = "xjtu-login-core"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7a285190b0d340ddd9d2b68201e04cdb019a11cc18abec96cef6dbfc5aa7025"
+version = "0.2.0"
 dependencies = [
  "aes",
+ "axum",
  "base64 0.22.1",
  "cfb-mode",
  "chrono",
  "hex",
+ "http",
  "rand 0.8.8",
  "regex",
  "reqwest 0.12.28",

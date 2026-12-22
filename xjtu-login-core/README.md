@@ -9,7 +9,7 @@
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-ce422b?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![xjtu-login-core on crates.io](https://img.shields.io/crates/v/xjtu-login-core?label=xjtu-login-core&logo=rust)](https://crates.io/crates/xjtu-login-core)
 
-[crates.io · 0.1.1](https://crates.io/crates/xjtu-login-core/0.1.1) · [组合查询清单](#组合查询清单) · [MITNC-1.0](#许可证)
+[crates.io · 0.2.0](https://crates.io/crates/xjtu-login-core/0.2.0) · [组合查询清单](#组合查询清单) · [MITNC-1.0](#许可证)
 
 一个账号对应一个 `AccountContext`。它管理 CAS 登录、Direct 和 WebVPN 会话。应用既可以直接发送 HTTP 请求，也可以按需启用校园数据服务。两种用法共用账号和会话。
 
@@ -26,8 +26,8 @@
 
 | 需要的能力 | 在项目目录执行 |
 |---|---|
-| 登录、选路、HTTP 请求 | `cargo add xjtu-login-core@0.1.1` |
-| 再加上个人资料、课表、成绩、校园卡等服务 | `cargo add xjtu-login-core@0.1.1 --features service` |
+| 登录、选路、HTTP 请求 | `cargo add xjtu-login-core@0.2.0` |
+| 再加上个人资料、课表、成绩、校园卡等服务 | `cargo add xjtu-login-core@0.2.0 --features service` |
 
 ## 读取第一个接口
 
@@ -150,7 +150,7 @@ let ctx = AccountContext::builder(account)
 
 ```toml
 [dependencies]
-xjtu-login-core = { version = "0.1.1", features = ["service"] }
+xjtu-login-core = { version = "0.2.0", features = ["service"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -250,4 +250,4 @@ Service 继承 Core 的固定 User-Agent 和由用户名、设备名派生的设
 
 ## 许可证
 
-本仓库的原创代码采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。通过 crates.io 安装时，请查看对应发行包的 [LICENSE](https://docs.rs/crate/xjtu-login-core/0.1.1/source/LICENSE)。第三方材料见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。
+本仓库的原创代码采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。通过 crates.io 安装时，请查看对应发行包的 [LICENSE](https://docs.rs/crate/xjtu-login-core/0.2.0/source/LICENSE)。第三方材料见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。
