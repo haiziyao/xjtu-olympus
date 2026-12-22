@@ -133,14 +133,22 @@ fn parse_current(page: &str) -> Result<Option<Ticket>> {
     let Some(card) = active.next() else {
         // Never treat an unknown HTML page or a historical card alone as
         // proof that a new booking cannot replace an existing one.
-        let empty = doc.select(&sel("p, div, h3, h4, span, body")).any(|el| {
-            el.text().any(|s| {
+        // The live /my/ page uses 入馆申请 for seat reservations. Match
+        // the complete message, not a fragment of a help or error page.
+        let empty = doc
+            .select(&sel("p, div, h3, h4, span, center, body"))
+            .any(|el| {
+                let text = el.text().collect::<String>();
                 matches!(
-                    s.trim().trim_end_matches(['。', '！', '!']),
-                    "暂无预约" | "没有预约" | "无预约" | "当前暂无预约" | "暂无预约记录"
+                    text.trim().trim_end_matches(['。', '！', '!']),
+                    "暂无预约"
+                        | "没有预约"
+                        | "无预约"
+                        | "当前暂无预约"
+                        | "暂无预约记录"
+                        | "暂无入馆申请"
                 )
-            })
-        });
+            });
         return if empty {
             Ok(None)
         } else {

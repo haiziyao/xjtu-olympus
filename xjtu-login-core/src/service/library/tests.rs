@@ -183,3 +183,18 @@ fn listings_exclude_invalid_areas_and_unavailable_seats() {
     assert!(parse_seats(r#"{"seat":{"001":"0"}}"#).is_err());
     assert!(parse_seats("<html>Login</html>").is_err());
 }
+
+#[tokio::test]
+async fn admission_request_empty_state_allows_preview_only() {
+    const PAGE: &str = "<h4>历史申请</h4><hr><center><p> 暂无入馆<span>申请</span>。 </p></center>";
+    let site = fake(&[PAGE, AREAS, FREE, PAGE]);
+    let mut s = State::default();
+    assert!(s.call(&site, &json!({"action":"current"})).await.unwrap()["ticket"].is_null());
+    let draft = s.call(&site, &prepare()).await.unwrap();
+    assert_eq!(draft["seat"], "001");
+    assert!(site.writes.borrow().is_empty());
+    assert!(parse_current("<p>暂无入馆申请，请先登录</p>").is_err());
+    assert!(parse_current("<input type=password><p>暂无入馆申请</p>").is_err());
+    assert!(parse_current("<div class=well></div><p>暂无入馆申请</p>").is_err());
+    assert!(parse_current(&format!("{TICKET}{PAGE}")).unwrap().is_some());
+}
