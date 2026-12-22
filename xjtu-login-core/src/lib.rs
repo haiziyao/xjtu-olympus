@@ -37,12 +37,13 @@ pub use session::{AccessMode, AuthState, Service};
 mod auth;
 pub mod endpoints;
 mod http;
-mod network;
 mod request;
+mod routing;
 mod webvpn;
 pub use http::{Error, Result};
 pub use request::{AccessPolicy, RequestBuilder, Requester};
 pub use reqwest::{Method, Response};
+pub use routing::RouteTarget;
 pub use serde_json::Value;
 
 pub use auth::challenge::{Answer, Challenge};

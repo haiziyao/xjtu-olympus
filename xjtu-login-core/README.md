@@ -72,7 +72,18 @@ async fn profile(username: &str, password: String) -> Result<Value, Box<dyn std:
 选路与登录是两个开关。`ctx.requester().auto_login(false)` 仍然按 Auto 选路，`ctx.requester().direct()` 则固定直连并保留按需认证。始终传入原始业务 URL，由请求器处理网关改写。
 
 - 使用 `ctx.requester().direct()` 或 `.webvpn()` 固定通道。Auto 默认为 Direct，WebVPN 网关自身按网关处理。只有下表中的四个精确源才需要判断当前网络。未知域名和未登记的私有 IP 默认直连。应用可用 `ctx.requester().mode_for(url).await?` 查看预计通道，实际通道以响应为准。
-- 对受限源，Core 在业务前并行匿名访问本科和研究生考勤登录入口，不跟随跳转。两者都返回 302 且指向学校 CAS 登录地址和对应站点回调才选 Direct，否则选 WebVPN。单项超时上限 1.5 秒。同一上下文共享结果 60 秒，换网后可调用 `ctx.invalidate_network_probe().await`。探测入口故障可能让校内请求改走网关。业务和认证失败不会触发换路。
+- 首次优先向实际目标发送请求，尊重现有代理。直连连接时限为配置值与 1.5 秒的较小者。明确建连失败时，无请求体 GET/HEAD 和站点首次认证入口可以回退一次。已收到的 HTTP 错误（包括 502）、证书错误、协议错误和认证错误不会触发换路。
+- 仅对固定安全入口及 Core 内部明确的只读查询，400 ms 仍未收到响应头时，才并行匿名检查同一站点的 WebVPN 入口。备用检查不带账号 Cookie、原请求头或业务参数，不跟随跳转。若返回预期网关登录跳转，仍优先等待直连到 750 ms；直连未响应才取消等待并在另一通道重新构造读取。网关可达不保证账号有权限，慢直连可能因此被放弃。1.5 秒是备用检查预算，不是整个请求的硬超时；若备用检查失败，继续等待原请求。固定策略、写操作、认证提交和后续跳转不竞速。
+- 偏好按账号和源隔离。WebVPN 偏好 60 秒后先复用，并按需在后台匿名复查，每分钟至多一次，未经更新最多保留 5 分钟。已知换网时调用 `ctx.clear_route_preferences()`，不注销会话。`mode_for` 只读偏好；认证实际通道见 `SsoGrant::mode`。移除 `campus_mode`、`invalidate_network_probe` 和 `SsoSite::mode`。
+
+可选预热只检查指定站点的匿名入口，不准备登录会话，不会提前请求密码或验证码。按输入顺序返回每个目标的结果，重复目标合并。正常调用不依赖预热。需要 Tokio runtime 和时间驱动。
+
+```rust
+use xjtu_login_core::{AccountContext, RouteTarget};
+# async fn prepare(ctx: &AccountContext) {
+let routes = ctx.prewarm(&[RouteTarget::Undergraduate, RouteTarget::Library]).await;
+# }
+```
 
 |按网络选路的源|用途|
 |---|---|
@@ -80,6 +91,25 @@ async fn profile(username: &str, password: String) -> Result<Value, Box<dyn std:
 |`https://yjs-kq.xjtu.edu.cn`|研究生考勤|
 |`http://gste.xjtu.edu.cn`|研究生评教|
 |`http://rg.lib.xjtu.edu.cn:8086`|图书馆座位|
+
+## 选路基准
+
+在仓库根目录运行，使用本机的 Python 3.9+ 和已缓存的 Cargo.lock 依赖。不需要 Launcher、Charon 或真实账号。输出为 JSON Lines，Cargo 日志走 stderr。
+
+```sh
+python3 xjtu-login-core/scripts/benchmark.py loopback --samples 3000 > loopback.jsonl
+python3 xjtu-login-core/scripts/benchmark.py timeout > timeout.jsonl
+python3 xjtu-login-core/scripts/benchmark.py hedge > hedge.jsonl
+# 以下两项仅在需要真实网络测试时运行，不跟随跳转
+python3 xjtu-login-core/scripts/benchmark.py anonymous > anonymous.jsonl
+python3 xjtu-login-core/scripts/benchmark.py prewarm > prewarm.jsonl
+```
+
+- `loopback` 对比手动正确通道与 Auto 冷、热偏好。分别模拟直连可达和端口拒绝，校验业务 JSON。冷偏好仅清除选路记录，不重建连接池。`latency_us` 和 `failure_us` 分开统计成功/失败的 P50、P95、P99、最大值，空组为 null。`http_received` 是本地服务收到的 HTTP 请求数；`extra_attempts` 是超过每操作一次的逻辑发送尝试数，不能当作 TCP、DNS 或 TLS 次数。
+- `hedge` 在回环环境下使用 100 个独立上下文，模拟 5 秒后返回 502 的直连和 60 ms 返回登录跳转的网关。校验选路结果和尝试次数，要求 P95 ≤ 1 秒、P99 ≤ 1.5 秒，不含认证时间。
+- `prewarm` 在当前网络依次匿名预热四个目标，并检查立即复用的通道与请求数。入口不能验证时输出空通道并跳过该目标的重复测试，采集不完整会返回非零退出码。
+- `timeout` 在本机用自定义解析器延迟 DNS，并接入真实回环 HTTP 服务。7 档连接时限 × 8 档解析延迟，记录连接阶段是否符合回退条件；不访问 WebVPN，不模拟校园网延迟分布。
+- `anonymous` 每个源各做一次 Direct、WebVPN、首次 Auto 和复用同一上下文的 Auto。请求之间间隔 1 秒，遇 HTTP 429 提前停止并以非零状态退出。仅检查响应头，`elapsed_us` 不含业务解码。考勤以匹配该站点入口的 CAS 302 为成功；`gateway_login` 表示需要网关认证，不是登录成功。图书馆和评教只报告传输结果，`success` 为 null。退出码 0 表示采集完整，不表示业务可用。不要把一次真实采样当作成功率或分位数。
 
 ## 固定请求头和设备号
 
@@ -112,7 +142,7 @@ let ctx = AccountContext::builder(account)
 
 ## 扩展站点
 
-扩展站点使用 `ctx.site_login(policy, site)` 从各自的入口开始认证。Auto 根据认证入口应用站点规则，只有命中表的入口需要探测。后续请求器绑定此次认证所用的通道与会话代，清理后需重新发起流程。回调含一次性票据，禁止记录。
+扩展站点使用 `ctx.site_login(policy, site)` 从各自的入口开始认证。Auto 根据认证入口应用站点规则，只有命中表的入口允许在建连失败时回退。后续请求器绑定此次认证所用的通道与会话代，清理后需重新发起流程。回调含一次性票据，禁止记录。
 
 ## Service
 

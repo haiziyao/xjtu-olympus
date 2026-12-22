@@ -1,6 +1,6 @@
 //! 会话代内复用换票结果。缓存中只持有短期业务令牌，不持有账号、请求器或一次性票据。
 use super::*;
-use crate::{AccessMode, AccessPolicy, RequestBuilder, SsoSite};
+use crate::{AccessMode, RequestBuilder, SsoSite, routing::Choice};
 use std::sync::{Arc, Mutex};
 use tokio::sync::OnceCell;
 
@@ -47,7 +47,15 @@ pub(crate) struct SiteToken {
 }
 impl Services {
     pub(crate) async fn site_token(&self, site: SsoSite) -> Result<SiteToken> {
-        let mode = site.mode(&self.ctx, self.policy).await?;
+        let mut choice = self.policy.start(&self.ctx, &site.entry_url()).await;
+        let first = self.token_on(site, &mut choice).await;
+        if first.is_err() && choice.fallback() {
+            return self.token_on(site, &mut choice).await;
+        }
+        first
+    }
+    async fn token_on(&self, site: SsoSite, choice: &mut Choice) -> Result<SiteToken> {
+        let mode = choice.mode;
         let (cache, client) = self.ctx.route_extension::<Tokens>(mode);
         let token = SiteToken {
             services: self.clone(),
@@ -56,7 +64,7 @@ impl Services {
             cache,
             client,
         };
-        token.flight().await?;
+        token.flight_on(choice).await?;
         Ok(token)
     }
 }
@@ -78,15 +86,15 @@ impl SiteToken {
         }
         Ok(())
     }
-    async fn flight(&self) -> Result<Flight> {
+    async fn flight_on(&self, choice: &mut Choice) -> Result<Flight> {
         self.check_generation()?;
         self.cache
             .acquire(self.site, async {
-                let policy = match self.mode {
-                    AccessMode::Direct => AccessPolicy::Direct,
-                    AccessMode::WebVpn => AccessPolicy::WebVpn,
-                };
-                let grant = self.services.ctx.site_login(policy, self.site).await?;
+                let grant = self
+                    .services
+                    .ctx
+                    .site_attempt(self.site, choice, self.site.entry_url())
+                    .await?;
                 self.check_generation()?;
                 self.services.exchange(self.site, grant).await
             })
@@ -98,18 +106,50 @@ impl SiteToken {
         &self,
         build: impl Fn(&Requester, &str) -> RequestBuilder,
     ) -> Result<Value> {
+        self.check_generation()?;
+        // 命中令牌缓存时没有登录入口请求，首个读取才会发现换网。
+        let mut choice = self
+            .services
+            .policy
+            .start(&self.services.ctx, &self.site.entry_url())
+            .await;
+        let result = self.read_on(&mut choice, &build).await;
+        if result.is_err() && choice.fallback() {
+            return self.read_on(&mut choice, &build).await;
+        }
+        result
+    }
+
+    async fn read_on(
+        &self,
+        choice: &mut Choice,
+        build: &impl Fn(&Requester, &str) -> RequestBuilder,
+    ) -> Result<Value> {
+        let other;
+        let token = if self.mode == choice.mode {
+            self
+        } else {
+            other = self.services.token_on(self.site, choice).await?;
+            &other
+        };
         for _ in 0..2 {
-            let flight = self.flight().await?;
+            let flight = token.flight_on(choice).await?;
             let value = flight
                 .get()
                 .expect("令牌未初始化")
                 .as_ref()
                 .map_err(Clone::clone)?;
-            let result = build(&self.client, value).send_json().await;
+            let request = build(&token.client, value);
+            let result = if request.read_only() {
+                let response = request.send_on(choice).await?;
+                crate::request::json_body(response).await
+            } else {
+                request.send_json().await
+            };
             if !expired(&result) {
                 return result.map_err(Into::into);
             }
-            self.cache.invalidate(&flight);
+            token.cache.invalidate(&flight);
         }
         Err(Error::Authorization("站点令牌"))
     }
@@ -203,10 +243,42 @@ mod tests {
         assert!(Arc::ptr_eq(&direct, &old.cache));
         a.clear_session(AccessMode::Direct).unwrap();
         assert!(matches!(
-            old.flight().await,
+            old.flight_on(&mut Choice::fixed(AccessMode::Direct)).await,
             Err(Error::Request(crate::Error::SessionExpired))
         ));
         assert!(Arc::ptr_eq(&vpn, &cache(&a, AccessMode::WebVpn)));
+    }
+
+    #[tokio::test]
+    async fn cached_attendance_read_rebuilds_request_for_new_route() {
+        use crate::routing::tests::{Fixture, MOCK};
+        let ctx = AccountContext::builder(Account::new("synthetic", "unused".into()).unwrap())
+            .visitor_id("test")
+            .build()
+            .unwrap();
+        let site = SsoSite::Undergraduate;
+        for (mode, label) in [(AccessMode::Direct, "direct"), (AccessMode::WebVpn, "vpn")] {
+            ctx.route_extension::<Tokens>(mode)
+                .0
+                .acquire(site, async { Ok(label.to_owned()) })
+                .await
+                .unwrap();
+        }
+        let token = ctx.services().site_token(site).await.unwrap();
+        let fixture = Fixture::new(true).await;
+        let labels = Mutex::new(Vec::new());
+        let read = || {
+            token.read(|client, label| {
+                labels.lock().unwrap().push(label.to_owned());
+                client.get("https://bk-kq.xjtu.edu.cn/sa/test")
+            })
+        };
+        for _ in 0..2 {
+            let v = MOCK.scope(fixture.clone(), read()).await.unwrap();
+            assert_eq!(v["ok"], true);
+        }
+        assert_eq!(labels.into_inner().unwrap(), ["direct", "vpn", "vpn"]);
+        assert_eq!(fixture.counts(), [1, 2, 2]);
     }
 
     #[test]

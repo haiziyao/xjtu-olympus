@@ -1,4 +1,6 @@
 mod cas;
+#[cfg(feature = "service")]
+pub(crate) use cas::{Landing, follow};
 pub(crate) mod challenge;
 pub(crate) mod site;
 use crate::{

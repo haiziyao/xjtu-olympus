@@ -18,11 +18,6 @@ pub enum SsoSite {
 }
 
 impl SsoSite {
-    /// 选择认证入口使用的通道，供服务层在读取按通道隔离的令牌之前调用。
-    pub async fn mode(self, ctx: &AccountContext, policy: AccessPolicy) -> Result<AccessMode> {
-        policy.resolve(ctx, &self.entry_url()).await
-    }
-
     pub(crate) fn entry_url(self) -> Url {
         Url::parse(self.entry()).expect("预定义站点地址应有效")
     }
@@ -69,19 +64,40 @@ pub struct SsoGrant {
 impl AccountContext {
     pub async fn site_login(&self, policy: AccessPolicy, site: SsoSite) -> Result<SsoGrant> {
         let entry = site.entry_url();
-        let mode = site.mode(self, policy).await?;
-        self.site_attempt(site, mode, entry).await
+        let mut choice = policy.start(self, &entry).await;
+        let first = self.site_attempt(site, &mut choice, entry.clone()).await;
+        if first.is_err() && choice.fallback() {
+            return self.site_attempt(site, &mut choice, entry).await;
+        }
+        first
     }
-    async fn site_attempt(&self, site: SsoSite, mode: AccessMode, entry: Url) -> Result<SsoGrant> {
+    pub(crate) async fn site_attempt(
+        &self,
+        site: SsoSite,
+        choice: &mut crate::routing::Choice,
+        entry: Url,
+    ) -> Result<SsoGrant> {
+        let mode = choice.mode;
         let route = self.route(mode);
         prepare(self, &route, mode, None).await?;
         let _guard = route.cas.lock().await;
         if !std::sync::Arc::ptr_eq(&route, &self.route(mode)) {
             return Err(Error::SessionExpired);
         }
-        let callback = cas::flow(&route.client, self, mode, entry, Some(site))
-            .await?
-            .ok_or(Error::SessionExpired)?;
+        let callback = match cas::follow(
+            choice.client(&route),
+            &route.client,
+            self,
+            choice,
+            entry,
+            Some(site),
+            |_| Ok(()),
+        )
+        .await?
+        {
+            cas::Landing::Grant(url) => url,
+            cas::Landing::Page(_) => return Err(Error::SessionExpired),
+        };
         Ok(SsoGrant {
             callback,
             requester: self.requester().bind(mode, &route),
@@ -123,7 +139,11 @@ mod tests {
             .unwrap();
         ctx.forget_password();
         let grant = ctx
-            .site_attempt(SsoSite::Card, Direct, Url::parse(&base).unwrap())
+            .site_attempt(
+                SsoSite::Card,
+                &mut crate::routing::Choice::fixed(Direct),
+                Url::parse(&base).unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(

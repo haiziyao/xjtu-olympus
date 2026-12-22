@@ -284,14 +284,48 @@ pub(super) async fn flow(
     entry: Url,
     site: Option<SsoSite>,
 ) -> Result<Option<Url>> {
+    match follow(
+        client,
+        client,
+        ctx,
+        &mut crate::routing::Choice::fixed(mode),
+        entry,
+        site,
+        |_| Ok(()),
+    )
+    .await?
+    {
+        Landing::Page(_url) => Ok(None),
+        Landing::Grant(url) => Ok(Some(url)),
+    }
+}
+
+pub(crate) enum Landing {
+    Page(Url),
+    Grant(Url),
+}
+
+/// 站点可以收紧跳转范围或升级协议。所有改写后的地址仍须通过统一校验。
+pub(crate) async fn follow(
+    entry_client: &Client,
+    client: &Client,
+    ctx: &AccountContext,
+    choice: &mut crate::routing::Choice,
+    entry: Url,
+    site: Option<SsoSite>,
+    mut redirect: impl FnMut(&mut Url) -> Result<()>,
+) -> Result<Landing> {
+    let mode = choice.mode;
     let allowed = |url: &Url| trusted(url, &entry) || site.is_some_and(|s| s.accepts(url));
     let mut hello_retry = site == Some(SsoSite::Hello);
     let mut seen = std::collections::HashSet::new();
     let portal = origin_is(&entry, PORTAL);
     let first = if portal { login_url() } else { entry.clone() };
-    let mut response = send(client.get(address(mode, &first)?), "打开登录入口")
+    let initial = entry_client.get(address(mode, &first)?);
+    let mut response = choice
+        .send(initial, crate::RouteTarget::safe_entry(&first))
         .await
-        .map_err(preflight_error)?;
+        .map_err(|_| Error::ProbeUnavailable)?;
     let mut submitted = false;
     let mut security = false;
     let mut identity = false;
@@ -389,7 +423,7 @@ pub(super) async fn flow(
                     .map_err(read_error)?;
                 continue;
             }
-            return Ok(None);
+            return Ok(Landing::Page(current));
         }
         if !matches!(response.status().as_u16(), 301..=303 | 307 | 308) {
             return Err(Error::Http("认证跳转", response.status()));
@@ -405,11 +439,12 @@ pub(super) async fn flow(
             next.set_scheme("https")
                 .map_err(|_| Error::UnsupportedRoute)?;
         }
+        redirect(&mut next)?;
         if !allowed(&next) {
             return Err(Unexpected("未授权的认证跳转"));
         }
         if site.is_some_and(|s| s.complete(&next)) {
-            return Ok(Some(next));
+            return Ok(Landing::Grant(next));
         }
         if site == Some(SsoSite::Hello)
             && SsoSite::Hello.accepts(&next)

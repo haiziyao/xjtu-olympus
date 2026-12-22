@@ -56,6 +56,7 @@ pub(crate) struct RouteSession {
     extensions: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
     flights: Mutex<HashMap<Option<Service>, Arc<Flight>>>,
     pub(crate) client: Client,
+    pub(crate) campus: Option<Client>,
     state: Mutex<SessionState>,
 }
 
@@ -105,7 +106,7 @@ enum ChannelState {
 }
 
 impl RouteSession {
-    fn new(mode: AccessMode, client: Client) -> Self {
+    pub(crate) fn new(mode: AccessMode, client: Client) -> Self {
         let channel = match mode {
             AccessMode::Direct => ChannelState::Direct,
             AccessMode::WebVpn => ChannelState::WebVpn {
@@ -114,6 +115,7 @@ impl RouteSession {
         };
         Self {
             client,
+            campus: None,
             cas: tokio::sync::Mutex::new(()),
             extensions: Mutex::new(HashMap::new()),
             flights: Mutex::new(HashMap::new()),
@@ -208,10 +210,10 @@ impl RouteSession {
 }
 
 impl Sessions {
-    pub(crate) fn new(direct: Client, webvpn: Client) -> Self {
+    pub(crate) fn new(direct: RouteSession, webvpn: RouteSession) -> Self {
         Self {
-            direct: Mutex::new(Arc::new(RouteSession::new(AccessMode::Direct, direct))),
-            webvpn: Mutex::new(Arc::new(RouteSession::new(AccessMode::WebVpn, webvpn))),
+            direct: Mutex::new(Arc::new(direct)),
+            webvpn: Mutex::new(Arc::new(webvpn)),
         }
     }
 
@@ -230,8 +232,8 @@ impl Sessions {
         self.current(AccessMode::WebVpn).status(None)
     }
 
-    pub(crate) fn replace(&self, mode: AccessMode, client: Client) {
-        let next = Arc::new(RouteSession::new(mode, client));
+    pub(crate) fn replace(&self, mode: AccessMode, session: RouteSession) {
+        let next = Arc::new(session);
         // 锁只保护当前引用。在途请求可继续使用旧代，旧客户端也在锁外释放。
         let _old = {
             let mut current = self.slot(mode).lock().expect("会话锁已中毒");
@@ -246,9 +248,15 @@ mod tests {
 
     #[tokio::test]
     async fn retired_state_cannot_override_new_gateway_or_site() {
-        let sessions = Sessions::new(Client::new(), Client::new());
+        let sessions = Sessions::new(
+            RouteSession::new(AccessMode::Direct, Client::new()),
+            RouteSession::new(AccessMode::WebVpn, Client::new()),
+        );
         let old = sessions.current(AccessMode::WebVpn);
-        sessions.replace(AccessMode::WebVpn, Client::new());
+        sessions.replace(
+            AccessMode::WebVpn,
+            RouteSession::new(AccessMode::WebVpn, Client::new()),
+        );
         {
             let mut state = old.state.lock().unwrap();
             state.sites.insert(Service::Lms, AuthState::Authenticated);

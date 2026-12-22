@@ -18,7 +18,6 @@ impl Channel {
     }
 }
 pub struct Notices<'a>(&'a Services);
-pub struct Library<'a>(&'a Services);
 pub struct Bus<'a>(&'a Services);
 pub struct Notice {
     pub channel: Channel,
@@ -28,9 +27,6 @@ pub struct Notice {
 impl<'a> Sites<'a> {
     pub fn notices(&self) -> Notices<'a> {
         Notices(self.0)
-    }
-    pub fn library(&self) -> Library<'a> {
-        Library(self.0)
     }
     pub fn bus(&self) -> Bus<'a> {
         Bus(self.0)
@@ -88,29 +84,5 @@ impl Bus<'_> {
             return Err(Error::Schema("班线"));
         }
         rows(&v, &["data"])
-    }
-}
-impl Library<'_> {
-    /// 当前快照，不代表未来时段可预约。
-    pub async fn free_seats(&self, area: &str) -> Result<Vec<String>> {
-        if area.is_empty() || area.len() > 64 {
-            return Err(Error::Input("图书馆区域"));
-        }
-        let v = self
-            .0
-            .client()
-            .get("http://rg.lib.xjtu.edu.cn:8086/qseat")
-            .query(&[("sp", area)])
-            .send_json()
-            .await?;
-        let map = v["seat"].as_object().ok_or(Error::Schema("座位"))?;
-        if map.values().any(|v| !v.is_i64()) {
-            return Err(Error::Schema("座位状态"));
-        }
-        Ok(map
-            .iter()
-            .filter(|(_, s)| **s == 0)
-            .map(|(id, _)| id.clone())
-            .collect())
     }
 }

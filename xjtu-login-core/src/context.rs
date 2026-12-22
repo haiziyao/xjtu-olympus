@@ -34,9 +34,26 @@ struct ClientConfig {
 }
 
 impl ClientConfig {
-    fn client(&self) -> Result<Client, ContextError> {
+    fn session(&self, mode: AccessMode) -> Result<RouteSession, ContextError> {
+        let jar = Arc::new(reqwest::cookie::Jar::default());
+        let mut route = RouteSession::new(mode, self.client(jar.clone(), self.connect_timeout)?);
+        let limit = crate::routing::CONNECT_LIMIT;
+        if mode == AccessMode::Direct && self.connect_timeout.is_none_or(|t| t > limit) {
+            // reqwest 的连接时限只能按客户端配置；共享同代 Cookie，不缩短读取或手动直连时限。
+            route.campus = Some(self.client(jar, Some(limit))?);
+        }
+        Ok(route)
+    }
+
+    fn client(
+        &self,
+        jar: Arc<reqwest::cookie::Jar>,
+        connect: Option<Duration>,
+    ) -> Result<Client, ContextError> {
         let mut builder = Client::builder()
-            .cookie_store(true)
+            .cookie_provider(jar)
+            // 考勤入口的 HTTP/1.1 CSP 存在折行。
+            .http1_allow_obsolete_multiline_headers_in_responses(true)
             .user_agent(self.user_agent.clone())
             .referer(false)
             .retry(reqwest::retry::never())
@@ -44,7 +61,7 @@ impl ClientConfig {
         if let Some(timeout) = self.timeout {
             builder = builder.timeout(timeout);
         }
-        if let Some(timeout) = self.connect_timeout {
+        if let Some(timeout) = connect {
             builder = builder.connect_timeout(timeout);
         }
         Ok(builder.build()?)
@@ -142,7 +159,10 @@ impl AccountContextBuilder {
         } else if self.account.username().bytes().all(|b| b.is_ascii_digit()) {
             let _ = student_number.set(self.account.username().to_owned());
         }
-        let sessions = Sessions::new(config.client()?, config.client()?);
+        let sessions = Sessions::new(
+            config.session(AccessMode::Direct)?,
+            config.session(AccessMode::WebVpn)?,
+        );
         let (username, password) = self.account.into_parts();
         Ok(AccountContext {
             inner: Arc::new(AccountInner {
@@ -153,7 +173,7 @@ impl AccountContextBuilder {
                 password: Mutex::new(Some(password)),
                 config,
                 sessions,
-                network: Default::default(),
+                routes: Default::default(),
             }),
         })
     }
@@ -173,7 +193,7 @@ struct AccountInner {
     password: Mutex<Option<Zeroizing<String>>>,
     config: ClientConfig,
     sessions: Sessions,
-    network: crate::network::Network,
+    routes: crate::routing::Routes,
 }
 
 impl AccountContext {
@@ -203,28 +223,13 @@ impl AccountContext {
         }
     }
 
-    /// 仅判断受限资源的网络通道。具体 URL 请使用 requester().mode_for(url)。显式通道不探测，Auto 在同一上下文内复用 60 秒。
-    pub async fn campus_mode(&self, policy: crate::AccessPolicy) -> crate::Result<AccessMode> {
-        match policy {
-            crate::AccessPolicy::Direct => Ok(AccessMode::Direct),
-            crate::AccessPolicy::WebVpn => Ok(AccessMode::WebVpn),
-            crate::AccessPolicy::Auto => {
-                let config = &self.inner.config;
-                self.inner
-                    .network
-                    .resolve(crate::network::detect(
-                        &config.user_agent,
-                        config.timeout,
-                        config.connect_timeout,
-                    ))
-                    .await
-            }
-        }
+    /// 换网时清除各目标的通道偏好，不清除登录会话。
+    pub fn clear_route_preferences(&self) {
+        self.inner.routes.clear();
     }
 
-    /// 应用收到换网事件时可提前清除判断。下一次命中例外表的 Auto 请求会重新探测。
-    pub async fn invalidate_network_probe(&self) {
-        self.inner.network.invalidate().await;
+    pub(crate) fn routes(&self) -> &crate::routing::Routes {
+        &self.inner.routes
     }
 
     pub(crate) fn route(&self, mode: AccessMode) -> Arc<RouteSession> {
@@ -283,8 +288,9 @@ impl AccountContext {
     /// 替换指定通道的本地会话，保留密码。失败时原会话不变。
     /// 在途请求可自然完成，此操作不会注销服务端会话。
     pub fn clear_session(&self, mode: AccessMode) -> Result<(), ContextError> {
-        let client = self.inner.config.client()?;
-        self.inner.sessions.replace(mode, client);
+        self.inner
+            .sessions
+            .replace(mode, self.inner.config.session(mode)?);
         Ok(())
     }
 }

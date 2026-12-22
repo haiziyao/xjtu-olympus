@@ -175,12 +175,19 @@ impl RequestBuilder {
         Fut: Future<Output = Result<(T, bool)>>,
     {
         let url = self.url.as_ref().map_err(Clone::clone)?;
-        let mode = self
-            .requester
-            .policy
-            .resolve(&self.requester.ctx, url)
-            .await?;
-        self.attempt(url, mode, &decode).await
+        let mut choice = self.requester.policy.start(&self.requester.ctx, url).await;
+        let first = self.attempt(url, &mut choice, &decode).await;
+        if self.read_only() && first.is_err() && choice.fallback() {
+            return self.attempt(url, &mut choice, &decode).await;
+        }
+        first
+    }
+
+    #[cfg(feature = "service")]
+    pub(crate) async fn send_on(self, choice: &mut crate::routing::Choice) -> Result<Response> {
+        let url = self.url.as_ref().map_err(Clone::clone)?;
+        self.attempt(url, choice, &|response| async { Ok((response, false)) })
+            .await
     }
 
     /// GET/POST 等请求的 JSON 快捷入口，拒绝非成功 HTTP 状态和 HTML。
@@ -190,10 +197,7 @@ impl RequestBuilder {
         let ctx = &self.requester.ctx;
         let endpoint = self.url.as_ref().ok().and_then(auth::identity_endpoint);
         self.execute(|response| async move {
-            if !response.status().is_success() {
-                return Err(Error::Http("读取 JSON", response.status()));
-            }
-            let value = response.json().await.map_err(|_| Error::InvalidJson)?;
+            let value = json_body(response).await?;
             let expired = check && auth::expired_json(&value);
             if !expired && let Some(site) = endpoint {
                 auth::validate_identity(ctx, Some(site), &value)?;
@@ -203,16 +207,40 @@ impl RequestBuilder {
         .await
     }
 
-    fn read_only(&self) -> bool {
+    pub(crate) fn read_only(&self) -> bool {
         matches!(self.method, Method::GET | Method::HEAD) && self.body.is_none()
     }
 
-    async fn attempt<T, F, Fut>(&self, url: &Url, mode: AccessMode, decode: &F) -> Result<T>
+    fn safe_service_read(&self, url: &Url) -> bool {
+        if self.requester.binding.is_none() {
+            return false;
+        }
+        use crate::RouteTarget::*;
+        match crate::RouteTarget::identify(url) {
+            Some(Library) => {
+                matches!(url.path(), "/qseat" | "/qspace")
+                    || (url.path() == "/my/" && url.query().is_none())
+            }
+            Some(Undergraduate | Postgraduate) => matches!(
+                url.path(),
+                "/sa/student/service/timetable/semesters" | "/sa/student/service/timetable/weekly"
+            ),
+            _ => false,
+        }
+    }
+
+    async fn attempt<T, F, Fut>(
+        &self,
+        url: &Url,
+        choice: &mut crate::routing::Choice,
+        decode: &F,
+    ) -> Result<T>
     where
         F: Fn(Response) -> Fut,
         Fut: Future<Output = Result<(T, bool)>>,
     {
         let ctx = &self.requester.ctx;
+        let mode = choice.mode;
         let route = ctx.route(mode);
         if let Some((bound, generation)) = &self.requester.binding
             && (*bound != mode || !generation.ptr_eq(&std::sync::Arc::downgrade(&route)))
@@ -228,8 +256,8 @@ impl RequestBuilder {
             }
             let gw = route.generation(None);
             let current = site.and_then(|s| route.generation(Some(s)));
-            let mut request = route
-                .client
+            let mut request = choice
+                .client(&route)
                 .request(self.method.clone(), target.clone())
                 .headers(self.headers.clone());
             if let Some(data) = &self.body {
@@ -238,7 +266,9 @@ impl RequestBuilder {
             if let Some(timeout) = self.timeout {
                 request = request.timeout(timeout)
             }
-            let mut response = request.send().await.map_err(|_| Error::Transport)?;
+            let safe = self.read_only()
+                && (crate::RouteTarget::safe_entry(url) || self.safe_service_read(url));
+            let mut response = choice.send(request, safe).await?;
             response.extensions_mut().insert(mode);
             if !auth {
                 return decode(response).await.map(|(out, _)| out);
@@ -285,39 +315,34 @@ impl RequestBuilder {
     }
 }
 
-/// 只标记两地对照确认存在网络差异的源。按协议、主机及有效端口匹配。
-const CAMPUS_ONLY: &[&str] = &[
-    "https://bk-kq.xjtu.edu.cn",
-    "https://yjs-kq.xjtu.edu.cn",
-    "http://gste.xjtu.edu.cn",
-    "http://rg.lib.xjtu.edu.cn:8086",
-];
+pub(crate) async fn json_body(response: Response) -> Result<serde_json::Value> {
+    if !response.status().is_success() {
+        return Err(Error::Http("读取 JSON", response.status()));
+    }
+    response.json().await.map_err(|_| Error::InvalidJson)
+}
 
 impl AccessPolicy {
-    fn for_origin(self, url: &Url) -> Self {
+    pub(crate) fn for_origin(self, url: &Url) -> Self {
         if self != Self::Auto {
             return self;
         }
         if origin_is(url, WEBVPN) {
             return Self::WebVpn;
         }
-        if CAMPUS_ONLY.contains(&url.origin().ascii_serialization().as_str()) {
+        if crate::RouteTarget::identify(url).is_some() {
             Self::Auto
         } else {
             Self::Direct
         }
     }
-
-    pub(crate) async fn resolve(self, ctx: &AccountContext, url: &Url) -> Result<AccessMode> {
-        ctx.campus_mode(self.for_origin(url)).await
-    }
 }
 
 impl Requester {
-    /// 查看指定逻辑地址的预计通道。仅条件站点可能触发匿名网络探测，不访问业务接口。
+    /// 查看指定逻辑地址的预计通道。只读取本地偏好，不发出请求。
     pub async fn mode_for(&self, url: impl AsRef<str>) -> Result<AccessMode> {
         let request = self.get(url);
-        self.policy.resolve(&self.ctx, &request.url?).await
+        Ok(self.policy.expected(&self.ctx, &request.url?))
     }
 }
 
@@ -342,7 +367,7 @@ mod routing_tests {
     use super::*;
     use AccessPolicy::{Auto, Direct, WebVpn};
     #[test]
-    fn only_exact_origins_require_network_detection() {
+    fn only_exact_origins_enable_fallback() {
         for u in [
             "https://bk-kq.xjtu.edu.cn:443/sa/student",
             "https://yjs-kq.xjtu.edu.cn/",
