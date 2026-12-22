@@ -1,0 +1,15 @@
+[package]
+name = "charon-transport"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license-file = "../core/LICENSE"
+
+[dependencies]
+charon-core = { package = "xjtu-charon-core", path = "../core", features = ["atlas"] }
+xjtu-login-core.workspace = true
+reqwest = { workspace = true, features = ["stream"] }
+axum.workspace = true
+http-body = "1"
+url.workspace = true
+tokio.workspace = true

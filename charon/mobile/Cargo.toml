@@ -1,0 +1,15 @@
+[package]
+name = "charon-mobile"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license-file = "../core/LICENSE"
+
+[dependencies]
+charon-core = { package = "xjtu-charon-core", path = "../core", features = ["atlas"] }
+charon-transport = { path = "../transport" }
+xjtu-login-core.workspace = true
+axum.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true

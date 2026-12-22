@@ -5,11 +5,11 @@ pub mod directory;
 pub mod logs;
 #[cfg(target_os = "macos")]
 mod macos;
-mod transport;
 #[cfg(windows)]
 mod windows;
 use axum::http::StatusCode;
 use charon_core::WebProxy;
+use charon_transport as transport;
 pub use desktop::DesktopSession;
 use std::{net::SocketAddr, sync::Arc};
 
@@ -86,7 +86,10 @@ fn traced_proxy(
                 };
 
                 let response =
-                    transport::forward(&ctx, ep, &selector, req, &routes.names, &mut trace).await;
+                    transport::forward(&ctx, ep, &selector, req, &routes.names, |ep, direct| {
+                        trace.selected(ep, direct)
+                    })
+                    .await;
                 match response {
                     Ok(response) => Ok(trace.response(response)),
                     Err(error) => {

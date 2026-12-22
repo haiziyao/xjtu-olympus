@@ -8,9 +8,12 @@ members = [
     "demo",
     "charon/core",
     "charon/app",
+    "charon/transport",
+    "charon/mobile",
 ]
 
 [workspace.dependencies]
+xjtu-login-core = "0.2.0"
 proto = { path = "proto" }
 
 # 公共基础

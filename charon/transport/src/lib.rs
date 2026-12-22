@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Atlas 指定上游。认证只在 Login Core 内进行，浏览器和网关不共享请求头。
 use std::{net::IpAddr, time::Duration};
 
@@ -80,7 +81,7 @@ pub async fn forward(
     selector: &Selector,
     req: Request,
     hosts: &[(Endpoint, String)],
-    trace: &mut crate::logs::Trace,
+    mut selected: impl FnMut(Endpoint, bool),
 ) -> Result<Response, ForwardError> {
     // 当前部署只接受校内 10/8 中的服务。拒绝回环、本机链路和公网目标。
     if !matches!(endpoint.addr.ip(), IpAddr::V4(ip) if ip.octets()[0] == 10)
@@ -88,22 +89,45 @@ pub async fn forward(
     {
         return Err(ForwardError::gateway("上游地址或端口不在允许范围内"));
     }
-    let direct = selector.direct(ctx, endpoint).await;
-    trace.selected(endpoint, direct);
-    let retry = direct.then(|| retry_request(&req)).flatten();
-    timeout(Duration::from_secs(45), async {
-        let result = send(ctx, endpoint, direct, req, hosts).await;
-        if direct && result.as_ref().is_err_and(|err| err.refresh_worthy()) {
-            selector.failed_direct(endpoint).await;
-            if let Some(retry) = retry {
-                trace.selected(endpoint, false);
-                return send(ctx, endpoint, false, retry, hosts).await;
-            }
+    let forward = dispatch(ctx, selector, endpoint, req, |direct, req| {
+        selected(endpoint, direct);
+        send(ctx, endpoint, direct, req, hosts)
+    });
+    timeout(Duration::from_secs(45), forward)
+        .await
+        .map_err(|_| ForwardError::route(Code::GATEWAY_TIMEOUT, "转发总耗时超限"))?
+}
+
+async fn dispatch<F: Future<Output = Result<Response, ForwardError>>>(
+    ctx: &AccountContext,
+    selector: &Selector,
+    endpoint: Endpoint,
+    req: Request,
+    mut attempt: impl FnMut(bool, Request) -> F,
+) -> Result<Response, ForwardError> {
+    let retry = retry_request(&req);
+    let choice = selector.select(ctx, endpoint, retry.is_some()).await;
+    if !choice.direct {
+        return attempt(false, req).await;
+    }
+    // 只限制冷端点首次无正文读取等响应头的时间，不缩短写入、响应流或网关认证的预算。
+    let first = attempt(true, req);
+    let result = if choice.first_read() {
+        timeout(Duration::from_millis(1500), first)
+            .await
+            .unwrap_or(Err(TIMEOUT))
+    } else {
+        first.await
+    };
+    if result.as_ref().is_err_and(ForwardError::refresh_worthy) {
+        choice.finish(false).await;
+        if let Some(retry) = retry {
+            return attempt(false, retry).await;
         }
-        result
-    })
-    .await
-    .map_err(|_| ForwardError::route(Code::GATEWAY_TIMEOUT, "转发总耗时超限"))?
+    } else if result.is_ok() {
+        choice.finish(true).await;
+    }
+    result
 }
 
 // Never retry a write or replay a body, even if it uses GET.
@@ -440,6 +464,115 @@ mod tests {
         assert!(!REDIRECT.refresh_worthy());
     }
 
+    fn fixture() -> (AccountContext, Selector, Endpoint) {
+        let ctx = AccountContext::builder(Account::new("test", "unused".into()).unwrap())
+            .visitor_id("test")
+            .build()
+            .unwrap();
+        let endpoint = Endpoint {
+            addr: "10.0.0.5:80".parse().unwrap(),
+            https: false,
+        };
+        (ctx, Selector::default(), endpoint)
+    }
+
+    #[tokio::test]
+    async fn cold_read_timeout_falls_back_once_and_next_request_skips_direct() {
+        let (ctx, selector, endpoint) = fixture();
+        let mut attempts = Vec::new();
+        for _ in 0..2 {
+            let req = Request::builder().uri("/home").body(Body::empty()).unwrap();
+            dispatch(&ctx, &selector, endpoint, req, |direct, req| {
+                attempts.push(direct);
+                assert_eq!(req.uri(), "/home");
+                async move {
+                    if direct {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(Response::new(Body::empty()))
+                }
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(attempts, [true, false, false]);
+    }
+
+    #[tokio::test]
+    async fn failed_send_never_replays_a_write_or_body() {
+        for (method, body, expected) in [
+            ("GET", "", 2),
+            ("HEAD", "", 2),
+            ("GET", "payload", 1),
+            ("HEAD", "payload", 1),
+            ("POST", "", 1),
+            ("PUT", "payload", 1),
+            ("DELETE", "", 1),
+        ] {
+            let (ctx, selector, endpoint) = fixture();
+            let req = Request::builder()
+                .method(method)
+                .body(Body::from(body))
+                .unwrap();
+            let mut attempts = Vec::new();
+            let result = dispatch(&ctx, &selector, endpoint, req, |direct, _| {
+                attempts.push(direct);
+                std::future::ready(Err(login_error(xjtu_login_core::Error::Transport)))
+            })
+            .await;
+            assert!(result.is_err());
+            assert_eq!(attempts.len(), expected, "{method} {body}");
+            assert!(attempts[0]);
+            if expected == 2 {
+                assert!(!attempts[1]);
+            }
+            assert!(!selector.select(&ctx, endpoint, false).await.direct);
+        }
+    }
+
+    #[tokio::test]
+    async fn upstream_http_and_login_errors_do_not_change_routes() {
+        let (ctx, selector, endpoint) = fixture();
+        let mut attempts = Vec::new();
+        for status in [
+            Code::BAD_GATEWAY,
+            Code::UNAUTHORIZED,
+            Code::SERVICE_UNAVAILABLE,
+        ] {
+            let result = dispatch(
+                &ctx,
+                &selector,
+                endpoint,
+                Request::new(Body::empty()),
+                |direct, _| {
+                    attempts.push(direct);
+                    std::future::ready(Ok(Response::builder()
+                        .status(status)
+                        .body(Body::empty())
+                        .unwrap()))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.status(), status);
+        }
+        let err = login_error(xjtu_login_core::Error::Rejected);
+        let result = dispatch(
+            &ctx,
+            &selector,
+            endpoint,
+            Request::new(Body::empty()),
+            |direct, _| {
+                attempts.push(direct);
+                std::future::ready(Err(err))
+            },
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), err);
+        assert_eq!(attempts, [true; 4]);
+        assert!(selector.select(&ctx, endpoint, true).await.direct);
+    }
+
     #[test]
     fn pinned_origin_and_redirects() {
         let endpoint = Endpoint {
@@ -612,12 +745,7 @@ mod tests {
                 &Selector::default(),
                 Request::new(Body::empty()),
                 &[],
-                &mut crate::logs::Logs::memory().begin(
-                    endpoint.addr,
-                    "test".into(),
-                    &Method::GET,
-                    "/"
-                )
+                |_, _| {}
             )
             .await
             .unwrap_err(),

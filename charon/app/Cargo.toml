@@ -6,10 +6,11 @@ license-file = "LICENSE"
 publish = false
 
 [dependencies]
+charon-transport = { path = "../transport" }
 toml.workspace = true
 tempfile = "3"
 charon-core = { package = "xjtu-charon-core", path = "../core", features = ["https", "dns-server", "atlas"] }
-xjtu-login-core = { path = "../../xjtu-login-core" }
+xjtu-login-core.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
 axum.workspace = true
 url.workspace = true

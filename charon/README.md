@@ -9,6 +9,8 @@
 | 目录 | Cargo 包 | 职责 |
 |---|---|---|
 | [app](app/) | `charon-app` | Tauri 桌面端、Vue 界面、校园登录、系统接入、日志、安装和更新 |
+| [mobile](mobile/) | `charon-mobile` | 移动端共用的登录会话、站点目录、应用内转发和版本检查 |
+| [transport](transport/) | `charon-transport` | 桌面与移动端共用的选路、会话转发与 WebVPN 页面处理 |
 | [core](core/) | `xjtu-charon-core` | 可独立使用的 Rust 库，提供域名匹配、Atlas 客户端、DNS 和 HTTP(S) 转发 |
 
 修改浏览器接入或目录刷新，先看[桌面运行机制](app/RUNTIME.md)。只需要嵌入私有域名解析与转发时，参考 [Core 示例](core/README.md)。Core 无需构建桌面端。

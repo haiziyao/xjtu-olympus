@@ -505,6 +505,7 @@ version = "0.1.5"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "charon-transport",
  "chrono",
  "http-body",
  "rand 0.8.8",
@@ -525,8 +526,34 @@ dependencies = [
  "url",
  "windows",
  "xjtu-charon-core",
- "xjtu-login-core 0.2.0",
+ "xjtu-login-core 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "zeroize",
+]
+
+[[package]]
+name = "charon-mobile"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "charon-transport",
+ "reqwest 0.12.28",
+ "serde_json",
+ "tokio",
+ "xjtu-charon-core",
+ "xjtu-login-core 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "charon-transport"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body",
+ "reqwest 0.12.28",
+ "tokio",
+ "url",
+ "xjtu-charon-core",
+ "xjtu-login-core 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -6359,6 +6386,31 @@ dependencies = [
  "chrono",
  "hex",
  "http",
+ "rand 0.8.8",
+ "regex",
+ "reqwest 0.12.28",
+ "rsa",
+ "scraper",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "zeroize",
+]
+
+[[package]]
+name = "xjtu-login-core"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92f6209123bdac3c4d822c08cbc602dd024a5e436a052efcbee88db9b33068d3"
+dependencies = [
+ "aes",
+ "base64 0.22.1",
+ "cfb-mode",
+ "hex",
  "rand 0.8.8",
  "regex",
  "reqwest 0.12.28",

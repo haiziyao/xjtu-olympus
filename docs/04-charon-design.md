@@ -30,7 +30,7 @@ flowchart TD
 
 [目录](../charon/app/src/directory.rs) 从 Atlas 服务名生成 `<服务名>.hub.xjtu.cn`，筛选健康 HTTP(S) 实例和 `10.0.0.0/8` 范围内的地址。每次更新重建 DNS 和转发快照。新增服务复用同一次授权和通配证书。目录每 3 小时刷新，缺失、连接故障和手动检测可提前刷新。失败时旧快照最多保留 24 小时。
 
-[转发层](../charon/app/src/transport.rs) 根据当前快照选择实例。由 Login Core 在本机判断网络可达性，选择直连或 WebVPN。浏览器的 Cookie 和 Authorization 不直接传入校园认证通道。客户端不会因一次写入失败而自动换路重放。
+[转发层](../charon/transport/src/lib.rs) 根据当前快照选择实例。Charon 按 Atlas 端点的实际响应与冷却状态选择直连或 WebVPN，并向 Login Core 显式指定通道。Login Core 负责认证与会话，不再对这次转发二次选路。浏览器的 Cookie 和 Authorization 不直接传入校园认证通道。客户端不会因一次写入失败而自动换路重放。
 
 ## 排查顺序
 

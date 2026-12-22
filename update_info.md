@@ -2,21 +2,20 @@
 
 2026-12-22 · Olympus `dev` · 实现提交 `3e9473c244484559f50bf243a41f174666ef7632`
 
-**先认领 C1 和 M1。** 这次移除了全局校园网探测，直接依赖本地 Core 的消费者需要改代码。本次不兼容升级的目标版本为 `0.2.0`，旧版 `0.1.1` 不包含这些改动。发布状态以 [crates.io](https://crates.io/crates/xjtu-login-core/0.2.0) 为准。先在消费项目用 `cargo tree -i xjtu-login-core` 核实来源，不能只看版本号。
+**C1 已由 Olympus 在本地完成，Launcher Mobile 认领 M1。** 这次移除了全局校园网探测，直接依赖本地 Core 的消费者需要改代码。本次不兼容升级的目标版本为 `0.2.0`，旧版 `0.1.1` 不包含这些改动。发布状态以 [crates.io](https://crates.io/crates/xjtu-login-core/0.2.0) 为准。先在消费项目用 `cargo tree -i xjtu-login-core` 核实来源，不能只看版本号。
 
-在各自项目中以任务编号认领，回报「编号 / 消费端提交 / Core 来源与提交 / 测试结果 / 剩余阻塞」。C1、M1 可并行；不要互相改对方的代码，不要为了恢复编译给 Core 补回全局判断。
+在各自项目中以任务编号认领，回报「编号 / 消费端提交 / Core 来源与提交 / 测试结果 / 剩余阻塞」。不要互相改对方的代码，不要为了恢复编译给 Core 补回全局判断。
 
-## C1 · P0 · Charon：恢复传输层编译
+## C1 · Charon：已在 Olympus 工作区完成
 
-- [ ] 在 `3e9473c` 的干净检出中，`charon/app/src/transport/channel.rs:60,68` 分别因 `invalidate_network_probe` 和 `campus_mode` 不存在报 `E0599`。若正在进行传输层拆分，对应位置在 `charon/transport/src/channel.rs`，只改当前实际编译的那一份。
-- [ ] 换网时同步调用 `ctx.clear_route_preferences()`，保留 Charon 自己的端点冷却及失效逻辑。不要为决定一个端点是否直连而探测两个考勤站点。
-- [ ] 检查 `Selector::direct` 和转发层已有的 `failed_direct`、`retry_request`。区分 Core 已登记的业务源和 Charon 自有端点。对后者由 Charon 管理按端点的选择，不能把 `mode_for()` 当作连通性证明。一次转发只能由一层负责回退，不能把两层重试相乘。
-- [ ] 验收：在 Olympus 根目录执行 `cargo check -p charon-app`；拆分后另跑 `cargo test -p charon-transport`。覆盖独立端点故障、网络切换、显式通道及含正文请求不重放。
+- [x] `charon/app`、`charon/mobile`、`charon/transport` 共用 crates.io `xjtu-login-core 0.2.0`，不依赖本地未发布的 Core 代码。
+- [x] `charon/transport/src/channel.rs` 按 Atlas 端点选择通道，换网清除冷却与 Core 偏好，旧网络在途结果不污染新网络。`lib.rs` 显式绑定通道，仅无正文 GET/HEAD 允许一次传输故障回退，不因 HTTP 状态码或认证失败重试。
+- [x] `cargo check --locked --workspace`、Charon 的 46 个测试和 Clippy 通过，Android/iOS ARM64 Rust 目标已通过 `cargo check`。不包含真机登录或安装包验收。
 
 ## M1 · P0 · XJTU-Launcher-Mobile：迁移换网监听和处理依赖缺口
 
 - [ ] `rust/src/charon/directory.rs:83,99,101`：移除旧探测调用。换网时清理 Core 偏好和移动端自身的端点状态，保留任务取消、目录刷新与 Android 网络刚恢复时的处理。不要每隔几秒清全局缓存或固定探测无关站点。
-- [ ] `rust/Cargo.toml` 当前指向相邻 Olympus 的本地 Core，并固定了 `=0.1.1`；迁移时须同步更新版本约束至 `0.2.0` 和锁文件。**另有独立阻塞**：`rust/src/timetable.rs:155` 使用 `classes_with_terms`，该方法来自 Olympus 工作区另一个未提交的 `service/campus.rs` 改动，不在 `3e9473c` 中。先与课表适配负责人确认该变更的交付提交，或在移动端明确兼容已提交 API。干净检出验证，不要把本机能编译当作交付完成，也不要丢失空周与无学期的区分。
+- [ ] `rust/Cargo.toml` 当前指向相邻 Olympus 的本地 Core，并固定了 `=0.1.1`；迁移时须与 `charon-transport` 统一使用 crates.io `0.2.0` 并更新锁文件。仅把 path 的版本号改为 `0.2.0` 仍会出现两套不同来源的 `AccountContext`。若联调必须使用本地 Core，请在消费端工作区根通过 `[patch.crates-io]` 统一来源，并用 `cargo tree --features live-services -d` 核查。**另有独立阻塞**：`rust/src/timetable.rs:155` 使用 `classes_with_terms`，该方法来自 Olympus 工作区另一个未提交的 `service/campus.rs` 改动，不在 `3e9473c` 中。先与课表适配负责人确认该变更的交付提交，或在移动端明确兼容已提交 API。干净检出验证，不要把本机能编译当作交付完成，也不要丢失空周与无学期的区分。
 - [ ] 复用同一个 `AccountContext`。启动预热可选，只选本人对应的考勤入口及近期要访问的服务，不阻塞首屏，不在退出登录后继续旧账号的任务。图书馆确认、取消等操作不得在上层重复提交。
 - [ ] 验收：在 Mobile 根目录执行 `cargo check --manifest-path rust/Cargo.toml`、`cargo test --manifest-path rust/Cargo.toml`。与 C1 合并验证 Android 构建及 Wi-Fi 和移动网络双向切换。记录首次失败阶段，区分选路、身份认证、站点授权和课表读取。
 
@@ -53,7 +52,7 @@ Auto 尊重现有代理。仅明确安全的读取在直连 400 ms 仍无响应�
 
 ## 已有证据与发布边界
 
-- 提交快照：Core 默认特性 40 个单测、3 个文档测试通过；全特性 68 个单测、4 个文档测试通过；Clippy 通过。另有 5 个显式运行的基准套件。**不代表完整工作区可编译**，C1 是已确认的阻塞。
+- 提交快照：Core 默认特性 40 个单测、3 个文档测试通过；全特性 68 个单测、4 个文档测试通过；Clippy 通过。另有 5 个显式运行的基准套件。原提交中的 Charon 编译阻塞由 C1 解决，见上方验证范围。
 - 常开代理的 Mac：图书馆、评教首次 Auto 分别约 866 / 862 ms 到达 WebVPN 登录入口；校园网香橙派四个入口均走 Direct，未额外探测。均为匿名验证，非完整登录。慢代理本地模拟各 100 次，Mac / 香橙派 P99 约 845 / 827 ms。
 - 复现入口：`xjtu-login-core/README.md` 的「选路基准」。`loopback`、`timeout`、`hedge` 只用本地环境；`anonymous`、`prewarm` 才会访问真实站点。批量采样只在本地做。
 - Core 独立发布不代表上层已适配。消费者正式发版前仍需完成各自的编译验证和 Q1 真机验收。

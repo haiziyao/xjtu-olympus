@@ -29,7 +29,9 @@
 
 新增站点复用现有分域规则和证书，无需重新授权。刷新确认下线后，DNS 返回 NXDOMAIN。即使浏览器仍缓存回环地址，HTTPS 入口也会拒绝已经移除的域名并返回 421。
 
-[通道选择](src/transport/channel.rs) 根据本机网络决定直连或 WebVPN。[转发层](src/transport.rs) 分离浏览器与校园认证通道的 Cookie 和 Authorization。只有无请求体的 GET、HEAD 在直连故障时允许换路重试一次。请求体与需要还原的 HTML 上限均为 8 MiB。
+[通道选择](../transport/src/channel.rs) 以 Atlas 端点（IP、端口、协议）为单位。不借用考勤站点或目录请求判断网络。首次无正文 GET/HEAD 直接访问目标，等待响应头最多 1.5 秒；同端点并发请求等待首次决定，不共享响应。近 30 秒有直连响应时沿用正常的 30 秒响应头时限。直连传输失败后该端点冷却 30 秒，期间直接走 WebVPN。收到 HTTP 错误响应（包括 502）不触发换路。每 5 秒至多采样一次本机出口地址，变化时清除端点历史和 Core 通道偏好，保留登录会话。
+
+[转发层](../transport/src/lib.rs) 分离浏览器与校园认证通道的 Cookie 和 Authorization。只有无请求体的 GET、HEAD 在直连故障时允许换路重试一次。请求体与需要还原的 HTML 上限均为 8 MiB。
 
 ### 浏览器缓存
 
