@@ -253,6 +253,11 @@ impl AccountContext {
             .ok_or(crate::Error::CredentialsRequired)
     }
 
+    #[cfg(feature = "service")]
+    pub(crate) fn has_student_number(&self) -> bool {
+        self.inner.student_number.get().is_some()
+    }
+
     /// 仅用于明确表示学号的字段，不适用于门户用户名、显示名或站点内部 ID。
     /// 数字登录名默认用作学号。别名未显式指定预期学号时，首次观测后禁止切换。
     pub fn check_student_number(&self, number: &str) -> crate::Result<()> {

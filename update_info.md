@@ -1,3 +1,22 @@
+# Login Core 0.3.0 迁移任务单
+
+2026-12-26 · [crates.io](https://crates.io/crates/xjtu-login-core/0.3.0) · [Rust API](https://docs.rs/xjtu-login-core/0.3.0/xjtu_login_core/) · [调用示例](xjtu-login-core/tests/domains.rs)
+
+请各项目分别认领，回报依赖版本、编译结果和还需要保留的本地实现。升级前核对 `cargo tree -d` 和 Cargo.lock，跨 crate 传递的 AccountContext 需来自同一版本。
+
+| 项目 | 优先处理 | 验收 |
+|---|---|---|
+| Launcher Desktop | src-tauri 启用 0.3.0 的 service，替换旧站点与组合调用。思源网盘先迁移只读目录、检索和已用容量 | 确认私人字段无日志、公开数据无需登录、原有分片和 WebDAV 兼容 |
+| Launcher Mobile | rust 与 Charon transport 同步对齐版本，迁移桥接层 | 检查单份 Core、换网和账号隔离，验证 Android 与 iOS 构建 |
+| Charon | Olympus 工作区共享依赖升级到 0.3.0，确认 app、mobile、transport 类型一致 | 回归路由、会话失效、流式请求及换网，保持未认证请求不携带凭据 |
+| Demo | 替换旧版本依赖和示例 | 离线编译，不提交用户配置 |
+
+使用 `PublicServices::new()` 或 `ctx.services()`。公开接口使用隔离匿名客户端。业务调用迁移到领域方法，扩展走 `svc.extension().drive()`。消息详情也可能改变状态，和写操作一样需先预览再确认。遇到 OutcomeUnknown 先核对业务记录，不要自动重试。
+
+服务端限制和未覆盖范围见 [README](xjtu-login-core/README.md#联调记录)。研究生账号和实际写入未在线验证。请保留错误展示，避免将无权限或异常变成空列表。
+
+---
+
 # Login Core Auto 迁移任务单
 
 2026-12-22 · Olympus `dev` · 实现提交 `3e9473c244484559f50bf243a41f174666ef7632`

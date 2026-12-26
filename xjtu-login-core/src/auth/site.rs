@@ -15,6 +15,8 @@ pub enum SsoSite {
     Coupons,
     Undergraduate,
     Postgraduate,
+    Sports,
+    JwApp,
 }
 
 impl SsoSite {
@@ -23,6 +25,12 @@ impl SsoSite {
     }
     fn entry(self) -> &'static str {
         match self {
+            Self::Sports => {
+                "https://tyxylp.xjtu.edu.cn/bdlp_h5_fitness_test/public/index.php/index/login/xjtuLogin"
+            }
+            Self::JwApp => {
+                "https://org.xjtu.edu.cn/openplatform/oauth/authorize?appId=1370&redirectUri=http%3A%2F%2Fjwapp.xjtu.edu.cn%2Fapp%2Findex&responseType=code&scope=user_info&state=1234"
+            }
             Self::Hello => HELLO_LOGIN,
             Self::Portal => YWTB,
             Self::Card => CARD_LOGIN,
@@ -35,6 +43,8 @@ impl SsoSite {
         origin_is(
             url,
             match self {
+                Self::JwApp => "https://jwapp.xjtu.edu.cn",
+                Self::Sports => "https://tyxylp.xjtu.edu.cn",
                 Self::Hello => "https://hello.xjtu.edu.cn",
                 Self::Portal => "https://ywtb.xjtu.edu.cn",
                 Self::Card => "https://ncard.xjtu.edu.cn",
@@ -45,6 +55,24 @@ impl SsoSite {
         )
     }
     pub(super) fn complete(self, url: &Url) -> bool {
+        if self == Self::JwApp {
+            let fragment_query = url
+                .fragment()
+                .and_then(|s| s.split_once('?'))
+                .map_or("", |(_, query)| query);
+            return self.accepts(url)
+                && url
+                    .query_pairs()
+                    .chain(url::form_urlencoded::parse(fragment_query.as_bytes()))
+                    .any(|(k, v)| k == "token" && !v.is_empty());
+        }
+        if self == Self::Sports {
+            return self.accepts(url)
+                && url.path() == "/bdlp_h5_fitness_test/view/h5xajt/"
+                && url
+                    .fragment()
+                    .is_some_and(|s| s.starts_with("/pages/index/index?"));
+        }
         let key = match self {
             Self::Hello => "token",
             Self::Coupons => "code",

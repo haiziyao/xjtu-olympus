@@ -8,11 +8,13 @@ const AREAS: &str = r#"{"sp":{"west":"西区"}}"#;
 const FREE: &str = r#"{"seat":{"001":0,"002":1}}"#;
 const BUSY: &str = r#"{"seat":{"001":1}}"#;
 struct Fake<'a> {
+    notice: Option<&'a str>,
     reads: RefCell<VecDeque<&'a str>>,
     writes: RefCell<Vec<String>>,
 }
 fn fake(replies: &[&'static str]) -> Fake<'static> {
     Fake {
+        notice: None,
         reads: RefCell::new(replies.iter().copied().collect()),
         writes: RefCell::default(),
     }
@@ -20,7 +22,7 @@ fn fake(replies: &[&'static str]) -> Fake<'static> {
 impl Site for Fake<'_> {
     async fn read(&self, path: &str, params: &[(&str, &str)]) -> Result<String> {
         match path {
-            MY => assert!(params.is_empty()),
+            MY | "/seat/my/" | "/seat/my" => assert!(params.is_empty()),
             "/qspace" => assert_eq!(params, [("lang", "zh"), ("floor", "xingqing4floor")]),
             "/qseat" => assert_eq!(params, [("sp", "west")]),
             _ => panic!("unexpected endpoint"),
@@ -31,7 +33,7 @@ impl Site for Fake<'_> {
             .map(str::to_owned)
             .ok_or("Unavailable")
     }
-    async fn send_once(&self, path: &str, params: &[(&str, &str)]) {
+    async fn send_once(&self, path: &str, params: &[(&str, &str)]) -> Option<String> {
         self.writes.borrow_mut().push(format!(
             "{}?{}",
             path,
@@ -41,6 +43,7 @@ impl Site for Fake<'_> {
                 .collect::<Vec<_>>()
                 .join("&")
         ));
+        self.notice.and_then(notice::parse)
     }
 }
 fn prepare() -> Value {
@@ -53,7 +56,10 @@ fn confirm() -> Value {
 #[test]
 fn parse_only_current_card_and_its_actions() {
     let t = parse_current(TICKET).unwrap().unwrap();
-    assert_eq!(t.cancel.as_deref(), Some("1234"));
+    assert_eq!(
+        t.controls.ids.get(&Operation::Cancel).map(String::as_str),
+        Some("1234")
+    );
     assert_eq!(t.seat, "001");
     assert_eq!(t.area, "西区");
     assert_eq!(t.status, "待入馆");
@@ -62,7 +68,9 @@ fn parse_only_current_card_and_its_actions() {
         parse_current(&TICKET.replace("'cancel'", "'leave'"))
             .unwrap()
             .unwrap()
-            .cancel,
+            .controls
+            .ids
+            .get(&Operation::Cancel),
         None
     );
     for html in [
@@ -256,4 +264,369 @@ async fn new_active_reservation_after_history_preview_prevents_write() {
     state.call(&site, &prepare()).await.unwrap();
     assert_eq!(state.call(&site, &confirm()).await, Err("LibraryExisting"));
     assert!(site.writes.borrow().is_empty());
+}
+
+const VPN: &str = r#"<div class="well"><h3><hr>东区&nbsp;001</h3><a href="/updateseat/">我想换座</a><div class="cta-button"><h3>待入馆</h3><a onclick="eval(vpn_rewrite_js((function () { showConfirmModal(&#39;确认?&#39;, &#39;cancel&#39;, &#39;42&#39;); })))">取消预约</a></div></div>"#;
+#[test]
+fn vpn_controls_are_scoped_and_do_not_leak_ids() {
+    let read = |raw: &str| parse_current(raw).unwrap().unwrap().summary();
+    let t = read(VPN);
+    assert_eq!(t["canCancel"], true);
+    assert_eq!(t["canChange"], true);
+    assert!(!t.to_string().contains("42"));
+    let disabled = read(&VPN.replace("<a onclick", "<a class='disabled' onclick"));
+    assert_eq!(disabled["canCancel"], false);
+    assert_eq!(disabled["unrecognizedAction"], false);
+    let bad = read(&VPN.replace("showConfirmModal", "other"));
+    assert_eq!(bad["canCancel"], false);
+    assert_eq!(bad["unrecognizedAction"], true);
+    assert_eq!(
+        read(&VPN.replace("); }", "); extra(); }"))["canCancel"],
+        false
+    );
+    assert_eq!(read(TICKET)["canChange"], false);
+}
+#[tokio::test]
+async fn change_uses_only_update_and_checks_both_keys() {
+    for after in [TICKET, VPN, EMPTY] {
+        let site = fake(&[VPN, AREAS, FREE, VPN, AREAS, FREE, VPN, after]);
+        let mut s = State::default();
+        let mut p = prepare();
+        p["action"] = json!("prepareChange");
+        let preview = s.call(&site, &p).await.unwrap();
+        assert_eq!(preview["from"]["area"], "东区");
+        assert!(site.writes.borrow().is_empty());
+        let outcome = s.call(&site, &confirm()).await;
+        if after == TICKET {
+            assert_eq!(outcome.unwrap()["result"], "changed")
+        } else {
+            assert_eq!(outcome, Err("LibraryUnknown"))
+        }
+        assert_eq!(s.call(&site, &confirm()).await, Err("LibraryExpired"));
+        assert_eq!(*site.writes.borrow(), ["/updateseat/?kid=001&sp=west"]);
+    }
+}
+#[tokio::test]
+async fn change_rechecks_existing_record_before_write() {
+    let site = fake(&[VPN, AREAS, FREE, VPN, AREAS, FREE, EMPTY]);
+    let mut s = State::default();
+    let mut p = prepare();
+    p["action"] = json!("prepareChange");
+    s.call(&site, &p).await.unwrap();
+    assert_eq!(s.call(&site, &confirm()).await, Err("LibraryChanged"));
+    assert!(site.writes.borrow().is_empty());
+}
+#[tokio::test]
+async fn only_live_operations_are_allowed() {
+    for (page, action, param) in [
+        ("ruguan1", "prepareCheckin", "firstruguan"),
+        ("leave", "prepareLeave", "midleave"),
+        ("return", "prepareReturn", "midreturn"),
+    ] {
+        let raw = VPN.replace("cancel", page);
+        let after = VPN.replace("待入馆", "状态已变");
+        let site = Fake {
+            notice: None,
+            reads: RefCell::new(VecDeque::from([
+                VPN,
+                raw.as_str(),
+                raw.as_str(),
+                after.as_str(),
+            ])),
+            writes: RefCell::default(),
+        };
+        let mut s = State::default();
+        let p = json!({"action":action,"ri":"11"});
+        assert_eq!(s.call(&site, &p).await, Err("LibraryNoAction"));
+        s.call(&site, &p).await.unwrap();
+        assert_eq!(
+            s.call(&site, &confirm()).await.unwrap()["result"],
+            "refreshed"
+        );
+        assert_eq!(*site.writes.borrow(), [format!("/my/?{param}=1&ri=42")]);
+    }
+}
+#[test]
+fn login_page_detected_only_for_reads() {
+    let form = " <form><input type=password></form>";
+    assert!(login_body("/qspace", form));
+    assert!(login_body("/qseat", form));
+    assert!(!login_body("/updateseat/", form));
+    assert!(!login_body(SEAT, form));
+    assert!(!login_body("/qseat", FREE));
+    assert!(!login_body(MY, TICKET));
+}
+
+#[test]
+fn change_control_belongs_to_library_even_when_rewritten() {
+    let url = url::Url::parse(&format!("{BASE}/updateseat/")).unwrap();
+    let rewritten = crate::webvpn::address(AccessMode::WebVpn, &url).unwrap();
+    for (href, expected) in [
+        (rewritten.as_str(), true),
+        ("https://example.org/updateseat/", false),
+        ("/updateseat/?kid=001", false),
+    ] {
+        let t = parse_current(&VPN.replace("/updateseat/", href))
+            .unwrap()
+            .unwrap();
+        assert_eq!(t.controls.change, expected);
+    }
+}
+
+#[tokio::test]
+async fn alternate_record_routes_only_for_unrecognized_pages() {
+    let site = fake(&["<body>redirect</body>", "<body>missing</body>", TICKET]);
+    assert_eq!(current(&site).await.unwrap().unwrap().seat, "001");
+    assert!(site.writes.borrow().is_empty());
+    for page in [
+        "<div class=well>broken</div>",
+        "<div class=notwell>?</div><p>暂无预约</p>",
+    ] {
+        let site = fake(&[page, EMPTY]);
+        assert_eq!(current(&site).await, Err("LibraryRecordFormat"));
+        assert_eq!(site.reads.borrow().len(), 1);
+        assert!(site.writes.borrow().is_empty());
+    }
+    assert_eq!(
+        current(&fake(&["?", "?", "?"])).await,
+        Err("LibraryRecordPage")
+    );
+}
+
+#[test]
+fn record_markup_variants() {
+    let wrapped = TICKET.replace(
+        "西区&nbsp;001",
+        "<!--wrap--> <span>西区</span> <b>001</b><br>",
+    );
+    assert_eq!(
+        parse_current(&wrapped).unwrap(),
+        parse_current(TICKET).unwrap()
+    );
+    for status in ["已违约", "已失效", "超时取消", "已签退", "已退座"] {
+        let card = PAST.replace(
+            "<h3>超时未入馆",
+            &format!("<h3 class='text-muted'>{status}"),
+        );
+        assert_eq!(parse_current(&format!("{PAST}{card}")), Ok(None));
+    }
+}
+
+#[tokio::test]
+async fn history_with_details_heading_still_checks_every_status() {
+    let page = |extra: &str| {
+        PAST.replace(
+            "</h3></div>\n</div>",
+            &format!("</h3>{extra}</div>\n</div>"),
+        )
+    };
+    let details = "<h3><span>查</span><span>看</span><span>详情</span><span>信息</span></h3>";
+    let history = page(details);
+    assert!(history.contains(details));
+    let site = Fake {
+        notice: None,
+        reads: RefCell::new(VecDeque::from([AREAS, FREE, history.as_str()])),
+        writes: RefCell::default(),
+    };
+    State::default().call(&site, &prepare()).await.unwrap();
+    assert!(site.writes.borrow().is_empty());
+    assert_eq!(parse_current(&history), Ok(None));
+    for invalid in [
+        page("<h3>使用中</h3>"),
+        page("<h3>查看详情信息 待入馆</h3>"),
+        page(&format!("{details}<h3>待入馆</h3>")),
+        history.replace("超时未入馆", "使用中"),
+        history.replace("超时未入馆", "查看详情信息"),
+    ] {
+        assert_eq!(parse_current(&invalid), Err("LibraryUnknown"));
+    }
+    assert!(
+        parse_current(&format!("{history}{TICKET}"))
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn booking_notice_is_bounded_and_excludes_history_and_private_fields() {
+    for (page, expected) in [
+        (
+            "<div class='alert alert-danger'>× 违规，暂停<b>预约</b>。</div>",
+            "违规，暂停预约。",
+        ),
+        (
+            "<script>alert('30 分钟内不能重复预约');</script>",
+            "30 分钟内不能重复预约",
+        ),
+        (r#"{"msg":"该座位已被预约"}"#, "该座位已被预约"),
+    ] {
+        assert_eq!(notice::parse(page).as_deref(), Some(expected));
+    }
+    for page in [
+        PAST,
+        TICKET,
+        "预约成功",
+        "<p>预约失败 https://example.test</p>",
+        "<p>预约失败 123456789</p>",
+        "<div class='rules'>不能重复预约</div>",
+        "<script>function example(){alert('禁止预约')}</script>",
+        "<p>已有预约</p><p>座位已被占用</p>",
+    ] {
+        assert_eq!(notice::parse(page), None);
+    }
+}
+
+#[tokio::test]
+async fn confirm_never_replays_or_overrides_record_with_notice() {
+    for after in [EMPTY, TICKET, "?"] {
+        let mut site = fake(&[AREAS, FREE, EMPTY, AREAS, FREE, EMPTY, after]);
+        site.notice = Some("<p>当前不在预约时间</p>");
+        let mut state = State::default();
+        state.call(&site, &prepare()).await.unwrap();
+        let result = state.call(&site, &confirm()).await;
+        match after {
+            EMPTY => assert_eq!(
+                result.unwrap(),
+                json!({"result":"rejected","reason":"当前不在预约时间"})
+            ),
+            TICKET => assert_eq!(result.unwrap()["result"], "booked"),
+            _ => assert_eq!(result, Err("LibraryUnknown")),
+        }
+        assert_eq!(state.call(&site, &confirm()).await, Err("LibraryExpired"));
+        assert_eq!(site.writes.borrow().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn readback_flash_is_distinct_from_old_history_or_rules() {
+    let flash = "<div role=alert>30 分钟内不能重复预约</div><div>暂无预约</div>";
+    let site = fake(&[AREAS, FREE, EMPTY, AREAS, FREE, EMPTY, flash]);
+    let mut state = State::default();
+    state.call(&site, &prepare()).await.unwrap();
+    let rejection = state.call(&site, &confirm()).await.unwrap();
+    assert_eq!(rejection["reason"], "30 分钟内不能重复预约");
+    assert_eq!(notice::flash("<p>30 分钟内不能重复预约</p>"), None);
+    assert_eq!(site.writes.borrow().len(), 1);
+}
+
+#[test]
+fn dedicated_alert_need_not_repeat_the_name_of_the_service() {
+    for raw in [
+        "操作超时！",
+        "请于 2026-12-24 08:00 后再试。",
+        "当前时段已结束。",
+    ] {
+        let html = format!(
+            "<div class='alert alert-warning'><button>×</button><strong>{raw}</strong></div><p>请选择座位</p>"
+        );
+        assert_eq!(notice::parse(&html).as_deref(), Some(raw));
+    }
+    for html in [
+        "<div class='alert alert-success'>提交成功</div>",
+        "<div class='alert'>https://example.invalid/ 请登录</div>",
+        "<div class='alert'>学号 12345678</div>",
+        "<div class='alert'>请重新输入密码</div>",
+    ] {
+        assert!(notice::parse(html).is_none());
+    }
+}
+
+#[test]
+fn preserve_denial_without_trailing_contact_details() {
+    let reason = "今日预约超时，暂停当天线上预约。";
+    let html = format!(
+        "<div class='alert alert-warning'><button>×</button>{reason}如有问题，可联系<a href='tel:00000000'>00000000</a></div>"
+    );
+    assert_eq!(notice::parse(&html).as_deref(), Some(reason));
+    assert_eq!(notice::flash(&html).as_deref(), Some(reason));
+    assert!(
+        notice::parse("<div class='alert'>学号12345678预约超时。如有问题，请联系00000000</div>")
+            .is_none()
+    );
+}
+
+fn local_services() -> Services {
+    crate::AccountContext::builder(crate::Account::new("sample", "example".into()).unwrap())
+        .device_name("offline")
+        .build()
+        .unwrap()
+        .services()
+}
+
+#[tokio::test]
+async fn direct_policy_and_invalid_seats_fail_before_network() {
+    let svc = local_services().policy(crate::AccessPolicy::Direct);
+    let library = svc.library();
+    assert_eq!(
+        library.current().await,
+        Err(ReservationError::UnsupportedRoute)
+    );
+    assert!(matches!(
+        library.areas("xingqing2floor").await,
+        Err(Error::UnsupportedRoute)
+    ));
+    for seat in [
+        Seat::new("unknown", "west", "001"),
+        Seat::new("xingqing4floor", "../", "001"),
+        Seat::new("xingqing4floor", "west", "0&kid=1"),
+    ] {
+        assert!(matches!(
+            library.prepare_booking(seat).await,
+            Err(ReservationError::InvalidSeat)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn typed_draft_preview_hides_control_ids_and_cannot_cross_sessions() {
+    let svc = local_services();
+    let desk = svc.library().reservations();
+    let site = fake(&[TICKET]);
+    let action = Action::manage(&site, ReservationAction::Cancel)
+        .await
+        .unwrap();
+    let draft = ReservationDraft::new(&Live::new(&svc), action);
+    assert!(site.writes.borrow().is_empty());
+    let preview = draft.preview();
+    assert!(!format!("{preview:?}").contains("1234"));
+    assert!(
+        matches!(preview,ReservationPreview::Manage {action: ReservationAction::Cancel, current} if current.seat=="001")
+    );
+    svc.ctx.clear_session(AccessMode::WebVpn).unwrap();
+    assert_eq!(draft.confirm().await, Err(ReservationError::Expired));
+    assert_eq!(desk.handle(&confirm()).await["code"], "LibraryExpired");
+}
+
+#[tokio::test]
+async fn typed_confirmation_uses_verified_record_and_preserves_unknown() {
+    for after in [TICKET, "<html/>"] {
+        let site = fake(&[AREAS, FREE, EMPTY, AREAS, FREE, EMPTY, after]);
+        let area = Area::new("xingqing4floor", "west").unwrap();
+        let action = Action::choose(&site, area, "001", false).await.unwrap();
+        assert!(site.writes.borrow().is_empty());
+        let outcome = submit(&site, Draft::new(0, action))
+            .await
+            .map_err(ReservationError::from);
+        if after == TICKET {
+            assert!(matches!(outcome, Ok(ReservationOutcome::Booked(t)) if t.seat=="001"));
+        } else {
+            assert_eq!(outcome, Err(ReservationError::OutcomeUnknown));
+        }
+        assert_eq!(site.writes.borrow().len(), 1);
+    }
+}
+
+#[test]
+fn mutation_registry_allows_only_exact_library_paths() {
+    for path in [SEAT, MY, "/updateseat/"] {
+        assert_eq!(mutation_url(path), Some(format!("{BASE}{path}").as_str()));
+    }
+    for path in [
+        "/qspace",
+        "/my/?cancel=1",
+        "/seat/my/",
+        "https://example.com",
+    ] {
+        assert!(mutation_url(path).is_none());
+    }
 }

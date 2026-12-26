@@ -9,7 +9,7 @@
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-ce422b?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![xjtu-login-core on crates.io](https://img.shields.io/crates/v/xjtu-login-core?label=xjtu-login-core&logo=rust)](https://crates.io/crates/xjtu-login-core)
 
-[crates.io · 0.2.0](https://crates.io/crates/xjtu-login-core/0.2.0) · [组合查询清单](#组合查询清单) · [MITNC-1.0](#许可证)
+[crates.io · 0.3.0](https://crates.io/crates/xjtu-login-core/0.3.0) · [组合查询清单](#组合查询清单) · [MITNC-1.0](#许可证)
 
 一个账号对应一个 `AccountContext`。它管理 CAS 登录、Direct 和 WebVPN 会话。应用既可以直接发送 HTTP 请求，也可以按需启用校园数据服务。两种用法共用账号和会话。
 
@@ -22,12 +22,12 @@
 
 ## 安装
 
-在已有 Tokio 运行时的项目中，按需要选择一条命令。
+**0.3.0** 提供 17 个业务领域和 Extension。升级时将旧版站点调用迁移到领域方法，公开查询也可直接使用匿名入口。
 
 | 需要的能力 | 在项目目录执行 |
 |---|---|
-| 登录、选路、HTTP 请求 | `cargo add xjtu-login-core@0.2.0` |
-| 再加上个人资料、课表、成绩、校园卡等服务 | `cargo add xjtu-login-core@0.2.0 --features service` |
+| 登录、选路、HTTP 请求 | `cargo add xjtu-login-core@0.3.0` |
+| 再加上个人资料、课表、成绩、校园卡等服务 | `cargo add xjtu-login-core@0.3.0 --features service` |
 
 ## 读取第一个接口
 
@@ -146,72 +146,74 @@ let ctx = AccountContext::builder(account)
 
 ## Service
 
-启用 `service` 后，`AccountContext` 直接提供 `services()`。应用无需单独依赖服务包。只有启用该特性时才引入日期处理库 `chrono`。
+启用 `service` 后，无账号查询使用 `PublicServices::new()`。账号查询从 `ctx.services()` 开始。两者的公开方法都走无 Cookie 的独立客户端，公开请求失败时不会尝试登录。
 
 ```toml
 [dependencies]
-xjtu-login-core = { version = "0.2.0", features = ["service"] }
+xjtu-login-core = { version = "0.3.0", features = ["service"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 ```rust
 use xjtu_login_core::service::prelude::*;
 
-async fn overview(username: &str, password: String) -> Result<()> {
-    let ctx = AccountContext::new(Account::new(username, password)?)?;
-    let me = ctx.services().composite().me().term().balance().await?;
+async fn overview(ctx: &AccountContext) -> Result<()> {
+    let notices = PublicServices::new().notices().latest(Channel::Dean).await?;
+    let svc = ctx.services();
+    let grades = svc.academic().grades().await?;
+    let current = svc.academic().current_term().await?;
+    let exams = svc.academic().exams().term(current).await?;
+    let events = svc.attendance().events().range(DateRange::today()).page(1).await?;
+    let me = svc.profile().me().with_enrollment().await?;
     let student = me.student.require()?;
-    println!("{}", student.name);
-    if let Some(term) = me.term.value() {
-        println!("当前学期 {term}");
-    }
-    if let Some(cents) = me.balance.value() {
-        println!("余额 {cents} 分");
-    }
     Ok(())
 }
 ```
 
-登录需要短信、图形验证码或身份选择时，通过 `AccountContext::builder(account).on_challenge(handler)` 注册应用自己的交互处理器。上面的函数没有注册处理器，遇到交互会返回错误。
+登录需要短信、图形验证码或身份选择时，通过 `AccountContext::builder(account).on_challenge(handler)` 注册交互处理器。
 
-### 三种查询入口
+### 领域入口
 
-以下示例共用 `let svc = ctx.services();`。
+简单查询直接 `.await?`。可选参数由查询对象设置，创建查询时不会联网。下面省略 `svc.` 和 `.await?`。完整编译检查见 [tests/domains.rs](tests/domains.rs)。
 
-| 你关心什么 | 调用方式 |
+| 领域 | 调用举例 |
 |---|---|
-| 某个站点返回的资料 | `svc.site().lms().profile().await?` |
-| 一个业务问题 | `svc.academic().term().await?` |
-| 一个页面需要的多份数据 | `svc.composite().me().term().gpa().balance().await?` |
+| 个人 | `profile().student()`、`profile().identity()`、`profile().enrollment()` |
+| 教务 | `academic().grades().term(term)`、`academic().exams()`、`academic().free_rooms(window)` |
+| 课表 | `timetable().classes(range)` |
+| 日程 | `agenda().events()`、`agenda().today()` |
+| 考勤 | `attendance().records(range).page(2)` |
+| 请假 | `leave().preview(LeaveKind::Personal)`、`leave().history().status(status)` |
+| 学习 | `learning().courses()`、`learning().todos().all().course(id)`、`learning().replay(id)` |
+| 待办 | `tasks().todos(page)`、`tasks().counts()` |
+| 消息 | `messages().list(page)`、`messages().history(page)` |
+| 办事 | `campus().categories()` |
+| 财务 | `finance().balance()`、`finance().transactions(range)`、`finance().coupons()` |
+| 校车 | `bus().lines(date)` |
+| 公告 | `notices().latest(Channel::Dean)` |
+| 通讯录 | `directory().teachers(name, page)`、`directory().departments()` |
+| 图书馆 | `library().textbooks(keyword, page)`、`library().free_seats(area)`、`library().current()` |
+| 场馆 | `venues().projects(page)`、`venues().availability(project, date)`、`venues().facilities()` |
+| 体育 | `sports().running().rules()`、`sports().fitness().years()`、`sports().courses().student()` |
 
-领域入口包括 `profile`、`academic`、`learning`、`finance`、`timetable`、`portal` 和 `notices`。尚未封装的接口可以使用同一个上下文的 HTTP 请求器。
+无账号可读班线、七个公告频道、通讯录、教材检索、场馆项目与余量、乐跑规则。体育个人信息与课程回放元数据仅支持直连。回放只在内存中换票，不播放视频。图书馆座位使用 WebVPN，拒绝明文直连。场馆公开余量来自 HTTP，仅供展示。
 
 ### 组合查询清单
 
-先创建 `let svc = ctx.services();`。下表接在 `svc.composite()` 后，最后加 `.await?`。每项为只读查询。
+V3 移除了公开的 `site()` 和 `composite()`。通过领域方法获取相同业务数据，应用自行组合独立面板。
 
-|入口|默认范围|选择示例|
-|---|---|---|
-| `me()` | LMS 本人资料、联系方式、组织及 Hello 扩展学籍 | `.academic().life()` 或 `.gpa().balance()` |
-| `today()` 或 `schedule(range)` | 课次、当前学期考试、作业截止，按北京时间筛选 | `.classes().exams()` |
-| `semester(term)` | 本科教务有效成绩、学分和统计 | `.grades().exams().evaluations()` |
-| `course(id)` | LMS 活动、课程待办和每项作业的提交记录数 | `.activities()` 或 `.submissions()` |
-| `pending()` | LMS 作业、门户待办首页 | `.homework().portal().evaluations()` |
-| `wallet(range)` | 余额、区间支出、可用加餐券 | `.balance()` 或 `.spent().daily().transactions()` |
-| `spaces(window)` | 指定校区楼宇和节次的空闲教室、指定图书馆区域的当前空座 | `.rooms().buses()` |
-| `inbox()` | 门户消息首页、教务处公告 | `.messages().channels(&[Channel::Dean, Channel::Graduate])` |
-
-### 如何控制请求范围
-
-`me()` 始终查询本人资料和扩展学籍。其他选项在此基础上追加。
-
-| 需要的数据 | 追加调用 |
+| 旧入口 | V3 入口和默认范围 |
 |---|---|
-| 学期、累计成绩统计、LMS 课程、考试和评教 | `.academic()` |
-| 余额、当月支出和加餐券 | `.life()` |
-| 当前学期与余额 | `.term().balance()` |
+| me | `profile().me()` 默认只取学生资料。学籍使用 `.with_enrollment()`，也可选 `.term().balance()` |
+| today / schedule | `agenda().today()` 或 `agenda().range(range)`，课表、考试、作业截止日。门户日程单独使用 `events()` |
+| semester | `academic().semester(term)` 默认成绩与统计，可选 `.grades().exams().evaluations()` |
+| course | `learning().course(id)` 默认活动与作业，显式选择 `.submissions()` 才展开提交计数 |
+| pending | `tasks().pending()` 默认学习作业和办事待办首页，可选评教 |
+| wallet | `finance().summary(range)` 默认余额、支出与加餐券，可选 `.transactions().daily()` |
+| spaces | `academic().free_rooms(window)`、`library().free_seats(area)` 和 `bus().lines(date)` |
+| inbox | `messages().list(page)` 和 `notices().latest(channel)` |
 
-其他组合显式选择时只查所选项及其依赖。比如 `today()` 只选 `.classes()`，跳过考试和作业。`.all()` 开启该组合已实现的所有选项。
+指定组合字段后，只查询所选项及其依赖。个人资料始终包含基础身份。组合构建器的 `.all()` 开启该组合全部字段。
 
 ### 部分失败怎么处理
 
@@ -233,14 +235,60 @@ async fn overview(username: &str, password: String) -> Result<()> {
 | 钱包 | 金额单位为分。支出只累加负向流水的绝对值。`daily()` 只列有支出的日期 |
 | 成绩 | 已获学分只累计明确通过的课程。均分和绩点各按有对应数值的学分加权，仅供参考。成绩和课表不会按课程名自动合并 |
 | 课程与考试 | `term_courses` 按 LMS 课程代码的九位学期前缀统计，未知课程单列。`upcoming_exam_count` 统计从今天起 14 个自然日内的本学期考试 |
-| 作业 | `course(id)` 默认读取提交记录，最多并发两项。只要活动列表就选 `.activities()`。`submission_count` 为 `Ready(0)` 表示没有记录。待办消失不能证明已提交 |
-| 分页与详情 | `svc.portal().messages(page)` 和 `svc.portal().todos(page)` 读取门户后续页。`svc.site().lms().submissions(activity_id)` 获取提交明细 |
-| 空间 | `SpaceWindow` 需要 `date`、`campus`、`building`、`start`、`end` 和 `library_area`。图书馆返回当前快照，无法推断未来预约余量 |
+| 作业 | `course(id)` 按需读取提交记录，最多并发两项。只要活动列表就选 `.activities()`。`submission_count` 为 `Ready(0)` 表示没有记录。待办消失不能证明已提交 |
+| 分页与详情 | `svc.messages().list(page)` 和 `svc.tasks().todos(page)` 读取门户后续页。`svc.learning().submissions(activity_id)` 获取提交明细 |
+| 空间 | `RoomWindow` 需要 `date`、`campus`、`building`、`start`、`end`。图书馆返回当前快照，无法推断未来预约余量 |
 
-- `ctx.services().postgraduate()` 可切换研究生课表，研究生教务尚未接入。
-- 此前联调中，Hello 出现重复跳转，评教与空闲教室返回 HTTP 403。图书馆、作业提交记录和研究生课表未实测。请在目标账号和网络下单独验证。
+- `ctx.services().postgraduate()` 选择研究生课表、考勤、请假与成绩。研究生成绩只走 GMIS，支持学期过滤，当前不提供研究生考试、评教、空教室和学分统计。
+- 114 项操作中有 113 项接入，包括 5 项内部依赖。工作人员核销被阻止，扫码权限可查。登记与编译通过均不能证明当前账户能完成请求。请假业务码 104 表示功能未开放，不能视为空历史。
+- 预约先调用 `library().prepare_booking(seat)`，核对 `draft.preview()` 后由用户明确确认，再消费草稿。草稿有效期 60 秒，注销失效。遇到 `ReservationError::OutcomeUnknown` 先查本人记录，禁止重放。
 
-Service 继承 Core 的固定 User-Agent 和由用户名、设备名派生的设备号，无需额外配置。详见[固定请求头和设备号](#固定请求头和设备号)。
+### 读写与确认
+
+查询消息详情会影响已读状态。准备阶段返回待确认对象，只允许在实际打开时消费。上传、作业暂存和正式提交也是三个独立动作。
+
+```rust
+use xjtu_login_core::service::prelude::*;
+
+fn preview_leave(svc: &Services, request: LeaveApplication) -> Result<()> {
+    let pending = svc.leave().prepare_apply(request)?;
+    let _preview = pending.preview();
+    // 展示后等待用户决定。丢弃对象不会提交。
+    Ok(())
+}
+```
+
+| 业务 | 先生成待确认对象 |
+|---|---|
+| 消息详情 | `messages().detail(id)?` |
+| 请假 | `leave().prepare_apply(request)?`、`prepare_upload(name, mime, bytes)?`、`prepare_withdraw(id)?`、`prepare_cancel(id)?` |
+| 课程 | `learning().prepare_upload(name, bytes).await?`、`save_draft(homework).await?`、`submit(homework).await?` |
+| 体测与乐跑 | `sports().fitness().prepare_book(slot)?`、`prepare_cancel(slot)?`、`prepare_exemption(form)?`、`sports().running().prepare_exemption()?` |
+| 赛事 | `sports().events().prepare_registration(id)?`、`prepare_withdrawal(id)?` |
+| 场馆 | `venues().book(project, date, stock_ids).await?`、`cancel(order_id).await?`、`prepare_order(order_id, details_id)?` |
+
+确认对象绑定会话，有效期 60 秒。`preview()` 供本人核对，`confirm().await` 消耗对象。准备阶段可能查询身份、库存和目标状态。写入不自动重放，`Error::OutcomeUnknown` 时必须先查现状。文件登记和内容传输分两步，中断可能留下登记记录。
+
+### Extension · 思源网盘
+
+启用 service 后，账号入口复用思源学堂会话。扩展只列出本人云端目录元数据，文件名和目录编号应当作私人信息处理。
+
+```rust
+let drive = svc.extension().drive();
+let root = drive.list().await?;
+let matches = drive.list().folder(folder_id).keyword("讲义").page(1).page_size(20).await?;
+let bytes = drive.used_storage().await?;
+```
+
+默认根目录第 1 页，每页 50 项，上限 100。已用字节数复用学习领域。分片映射、本地虚拟目录和 WebDAV 由客户端管理。
+
+### 联调记录
+
+- 2026-12-26 使用 V3 复验此前 58 项历史通过记录，全部通过。新增体育场次详情、思源网盘根目录、子目录及检索验证。先用 `sports().fitness().available_dates(plan_id, location_id)` 查日期。
+- 学籍授权回调循环、评教 403、请假业务码 104、体育预约检查业务码 0、体育成绩 500 均按失败处理。部分操作需要真实的课程、订单或赛事标识。
+
+- 2026-12-25 验证了 `messages().unread_count()`、`campus().reservations()`、`bus().reservations()`、`academic().mobile_grades()`、研究生院公开公告及扫码权限查询。
+- `campus().my_services()`、赛事列表和本人赛事返回 HTTP 404。体育成绩缺少可确认的分数，按结构错误返回。场馆订单需核对绑定学号，身份冲突立即停止。未在线执行写入或使用研究生身份。
 
 ### 认证与身份
 
@@ -250,4 +298,4 @@ Service 继承 Core 的固定 User-Agent 和由用户名、设备名派生的设
 
 ## 许可证
 
-本仓库的原创代码采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。通过 crates.io 安装时，请查看对应发行包的 [LICENSE](https://docs.rs/crate/xjtu-login-core/0.2.0/source/LICENSE)。第三方材料见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。
+本仓库的原创代码采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。通过 crates.io 安装时，请查看对应发行包的 [LICENSE](https://docs.rs/crate/xjtu-login-core/0.3.0/source/LICENSE)。第三方材料见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。

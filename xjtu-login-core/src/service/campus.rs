@@ -5,17 +5,11 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::Datelike;
 use url::Url;
 const TOKEN_URL: &str = "https://ncard.xjtu.edu.cn/berserker-auth/oauth/token";
-const CARD_URL: &str =
-    "https://ncard.xjtu.edu.cn/berserker-app/ykt/tsm/queryCard?synAccessSource=h5";
-const TURNOVER_URL: &str = "https://ncard.xjtu.edu.cn/berserker-search/search/personal/turnover";
 const BASIC_AUTH: &str =
     "Basic bW9iaWxlX3NlcnZpY2VfcGxhdGZvcm06bW9iaWxlX3NlcnZpY2VfcGxhdGZvcm1fc2VjcmV0";
-const LIST: &str = "https://egc.xjtu.edu.cn/app/voucher/query.page.list";
+
 const SSO: &str = "https://egc.xjtu.edu.cn/sso/login";
 const RECEIVE: &str = "https://egc.xjtu.edu.cn/page/cas/receiveCas.html";
-const TODOS: &str = "https://transaction.xjtu.edu.cn/ttc/api/ttc/center-list/getToDoList";
-const MESSAGES: &str =
-    "https://message-service.xjtu.edu.cn/center/api/v1/instantMessage/getAppMessageList/new";
 const INCOME: [&str; 6] = ["充值", "圈存", "退款", "补助", "recharge", "refund"];
 const EXPENSE: [&str; 5] = ["消费", "支出", "扣款", "consume", "expense"];
 
@@ -73,6 +67,8 @@ fn attendance_base(site: SsoSite) -> &'static str {
 impl Services {
     pub(crate) async fn exchange(&self, site: SsoSite, grant: SsoGrant) -> Result<String> {
         match site {
+            SsoSite::JwApp => super::academic::exchange_jwapp(self, grant).await,
+            SsoSite::Sports => super::sports::exchange(self, grant).await,
             SsoSite::Hello => param(&grant.callback, "token").ok_or(Error::Authorization("学籍")),
             SsoSite::Portal => {
                 let ticket =
@@ -165,24 +161,20 @@ impl Services {
         }
     }
 }
-pub struct Hello<'a>(&'a Services);
+pub(super) struct Hello<'a>(&'a Services);
 pub struct PortalUser {
     pub name: String,
     pub user_no: String,
 }
-pub struct Portal<'a>(&'a Services);
-pub struct Attendance<'a>(&'a Services);
-pub struct Card<'a>(&'a Services);
-pub struct Coupons<'a>(&'a Services);
+pub struct Timetable<'a>(&'a Services);
+pub(super) struct Card<'a>(&'a Services);
+pub(super) struct Coupons<'a>(&'a Services);
 impl<'a> Sites<'a> {
     pub fn hello(&self) -> Hello<'a> {
         Hello(self.0)
     }
-    pub fn ywtb(&self) -> Portal<'a> {
-        Portal(self.0)
-    }
-    pub fn attendance(&self) -> Attendance<'a> {
-        Attendance(self.0)
+    pub fn attendance(&self) -> Timetable<'a> {
+        Timetable(self.0)
     }
     pub fn ncard(&self) -> Card<'a> {
         Card(self.0)
@@ -208,7 +200,8 @@ impl Hello<'_> {
         let v = token
             .read(|client, t| {
                 client
-                    .get("https://hello.xjtu.edu.cn/yingxin/user/afterLogin?synAccessSource=pc")
+                    .get(registry::url(4))
+                    .query(&[("synAccessSource", "pc")])
                     .header("access_token", t)
                     .header("access-token", t)
                     .header("systemtype", "yingxin_student_pc")
@@ -238,56 +231,6 @@ impl Profile<'_> {
     }
     pub async fn enrollment(&self) -> Result<Enrollment> {
         self.0.site().hello().enrollment().await
-    }
-}
-impl Portal<'_> {
-    async fn token(&self) -> Result<SiteToken> {
-        self.0.site_token(SsoSite::Portal).await
-    }
-    pub async fn identity(&self) -> Result<PortalUser> {
-        let token = self.token().await?;
-        let v = token
-            .read(|client, value| {
-                client
-                    .get("https://authx-service.xjtu.edu.cn/personal/api/v1/personal/me/user")
-                    .header("x-device-info", "PC")
-                    .header("x-terminal-info", "PC")
-                    .header("x-id-token", value)
-            })
-            .await?;
-        let a = &v["data"]["attributes"];
-        if v["code"] != 0 {
-            return Err(Error::Authorization("门户"));
-        }
-        Ok(PortalUser {
-            name: required(a, "userName")?,
-            user_no: required(a, "userUid")?,
-        })
-    }
-    async fn list(&self, path: &str, page: u32) -> Result<Vec<Value>> {
-        let token = self.token().await?;
-        let v = token
-            .read(|client, value| {
-                client
-                    .get(path)
-                    .query(&[("pageIndex", page), ("pageSize", 30)])
-                    .header("x-id-token", value)
-                    .header("x-device-info", "PC")
-                    .header("x-terminal-info", "PC")
-            })
-            .await?;
-        rows(
-            &v,
-            &[
-                "data", "result", "rows", "records", "list", "items", "content", "messages",
-            ],
-        )
-    }
-    pub async fn todos(&self, page: u32) -> Result<Vec<Value>> {
-        self.list(TODOS, page).await
-    }
-    pub async fn messages(&self, page: u32) -> Result<Vec<Value>> {
-        self.list(MESSAGES, page).await
     }
 }
 #[derive(Debug, serde::Serialize)]
@@ -321,7 +264,11 @@ impl Card<'_> {
         Ok(v["data"].take())
     }
     pub(crate) async fn balance_with(&self, t: &SiteToken) -> Result<i64> {
-        cents(&self.data(CARD_URL, t).await?["card"][0]["elec_accamt"])
+        cents(
+            &self
+                .data(&format!("{}?synAccessSource=h5", registry::url(51)), t)
+                .await?["card"][0]["elec_accamt"],
+        )
     }
     pub async fn balance(&self) -> Result<i64> {
         self.balance_with(&self.token().await?).await
@@ -335,8 +282,10 @@ impl Card<'_> {
         let mut last = None;
         for p in 1..=100 {
             let url = format!(
-                "{TURNOVER_URL}?timeFrom={}&timeTo={}&current={p}&size=30&synAccessSource=h5",
-                range.start, range.end
+                "{}?timeFrom={}&timeTo={}&current={p}&size=30&synAccessSource=h5",
+                registry::url(52),
+                range.start,
+                range.end
             );
             let v = self.data(&url, t).await?;
             let total = required(&v, "total")?
@@ -371,7 +320,18 @@ impl Coupons<'_> {
         let token = self.0.site_token(SsoSite::Coupons).await?;
         let mut out = vec![];
         for page in 1..=50 {
-            let v=token.read(|client,value|client.post(LIST).header("Authorization",value).json(&json!({"pageNum":page,"pageSize":30,"obj":{"typeId":4,"status":"1","count":"1","expired":"3"},"json":true}))).await?;
+            let query = json!({
+                "pageNum": page, "pageSize": 30, "json": true,
+                "obj": {"typeId": 4, "status": "1", "count": "1", "expired": "3"}
+            });
+            let v = token
+                .read(|client, value| {
+                    client
+                        .post(registry::url(53))
+                        .header("Authorization", value)
+                        .json(&query)
+                })
+                .await?;
             let batch = rows(&v, &["data", "records", "list", "rows", "dataList"])?;
             if !batch.is_empty() && out.ends_with(&batch) {
                 break;
@@ -448,44 +408,54 @@ fn expand(first: NaiveDate, r: DateRange, list: Vec<RawClass>) -> Result<Vec<Cla
     out.sort_by_key(|c| (c.date, c.start));
     Ok(out)
 }
-impl Attendance<'_> {
+impl Timetable<'_> {
     pub async fn classes(&self, r: DateRange) -> Result<Vec<Class>> {
+        Ok(self.classes_with_terms(r).await?.0)
+    }
+
+    /// Return the server's calendar even when there are no classes that week.
+    pub async fn classes_with_terms(
+        &self,
+        r: DateRange,
+    ) -> Result<(Vec<Class>, Vec<(NaiveDate, NaiveDate)>)> {
         let site = if self.0.graduate {
             SsoSite::Postgraduate
         } else {
             SsoSite::Undergraduate
         };
-        let base = attendance_base(site);
+        let semesters = if self.0.graduate { 34 } else { 24 };
         let token = self.0.site_token(site).await?;
-        let get = |client: &Requester, path: &str, value: &str| {
+        let get = |client: &Requester, operation: u8, value: &str| {
             client
-                .get(format!("{base}/student/service/timetable/{path}"))
+                .get(registry::url(operation))
                 .header("X-Business-Token", value)
         };
         let sem = token
-            .read(|client, value| get(client, "semesters", value))
+            .read(|client, value| get(client, semesters, value))
             .await?;
         let mut out = vec![];
-        let mut matched = false;
+        let mut terms = Vec::new();
         for s in rows(&sem, &["data"])? {
             let first = date(&required(&s, "startDate")?)?;
             let end = date(&required(&s, "endDate")?)?;
             if first > r.end || end < r.start {
                 continue;
             }
-            matched = true;
+            terms.push((first, end));
             let id = required(&s, "semesterId")?;
             let mut weekly = token
-                .read(|client, value| get(client, "weekly", value).query(&[("semesterId", &id)]))
+                .read(|client, value| {
+                    get(client, semesters + 1, value).query(&[("semesterId", &id)])
+                })
                 .await?;
             let list = serde_json::from_value(weekly["data"]["courses"].take())
                 .map_err(|_| Error::Schema("课表"))?;
             out.extend(expand(first, r, list)?);
         }
-        if !matched {
+        if terms.is_empty() {
             return Err(Error::Input("所选日期无课表学期"));
         }
-        Ok(out)
+        Ok((out, terms))
     }
 }
 

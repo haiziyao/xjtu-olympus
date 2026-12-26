@@ -316,8 +316,22 @@ pub(crate) async fn follow(
     mut redirect: impl FnMut(&mut Url) -> Result<()>,
 ) -> Result<Landing> {
     let mode = choice.mode;
-    let allowed = |url: &Url| trusted(url, &entry) || site.is_some_and(|s| s.accepts(url));
-    let mut hello_retry = site == Some(SsoSite::Hello);
+    let allowed = |url: &Url| {
+        #[cfg(feature = "service")]
+        if mode == AccessMode::WebVpn && crate::service::venue_redirect(mode, &entry, url) {
+            return true;
+        }
+        #[cfg(feature = "service")]
+        if mode == AccessMode::Direct && crate::service::gmis_redirect(&entry, url) {
+            return true;
+        }
+        trusted(url, &entry)
+            || site.is_some_and(|s| {
+                s.accepts(url)
+                    && (s != SsoSite::JwApp || url.path().starts_with("/app/") || s.complete(url))
+            })
+    };
+    let mut oauth_retry = matches!(site, Some(SsoSite::Hello | SsoSite::JwApp));
     let mut seen = std::collections::HashSet::new();
     let portal = origin_is(&entry, PORTAL);
     let first = if portal { login_url() } else { entry.clone() };
@@ -416,9 +430,9 @@ pub(crate) async fn follow(
                 submitted = true;
                 continue;
             }
-            if hello_retry && origin_is(&current, "https://org.xjtu.edu.cn") {
-                hello_retry = false;
-                response = send(client.get(address(mode, &entry)?), "重新读取学籍入口")
+            if oauth_retry && origin_is(&current, "https://org.xjtu.edu.cn") {
+                oauth_retry = false;
+                response = send(client.get(address(mode, &entry)?), "重新读取授权入口")
                     .await
                     .map_err(read_error)?;
                 continue;
@@ -439,6 +453,13 @@ pub(crate) async fn follow(
             next.set_scheme("https")
                 .map_err(|_| Error::UnsupportedRoute)?;
         }
+        if site == Some(SsoSite::JwApp)
+            && (origin_is(&next, "http://jwapp.xjtu.edu.cn")
+                || origin_is(&next, "http://org.xjtu.edu.cn"))
+        {
+            next.set_scheme("https")
+                .map_err(|_| Error::UnsupportedRoute)?;
+        }
         redirect(&mut next)?;
         if !allowed(&next) {
             return Err(Unexpected("未授权的认证跳转"));
@@ -446,11 +467,11 @@ pub(crate) async fn follow(
         if site.is_some_and(|s| s.complete(&next)) {
             return Ok(Landing::Grant(next));
         }
-        if site == Some(SsoSite::Hello)
-            && SsoSite::Hello.accepts(&next)
+        if matches!(site, Some(SsoSite::Hello | SsoSite::JwApp))
+            && site.is_some_and(|s| s.accepts(&next))
             && !seen.insert(next.clone())
         {
-            return Err(Unexpected("学籍回调重复跳转"));
+            return Err(Unexpected("业务回调重复跳转"));
         }
         response = send(client.get(address(mode, &next)?), "认证跳转")
             .await

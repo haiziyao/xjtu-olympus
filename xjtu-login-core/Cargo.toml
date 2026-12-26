@@ -1,21 +1,22 @@
 [package]
 name = "xjtu-login-core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "XJTU account sessions and authenticated HTTP access over Direct and WebVPN"
 license-file = "LICENSE"
 repository = "https://github.com/haiziyao/xjtu-olympus"
 readme = "README.md"
-include = ["LICENSE", "src/**", "Cargo.toml", "README.md", "THIRD_PARTY_NOTICES"]
+include = ["LICENSE", "src/**", "tests/domains.rs", "Cargo.toml", "README.md", "THIRD_PARTY_NOTICES"]
 
 [package.metadata.docs.rs]
 features = ["service"]
 
 [features]
 default = []
-service = ["dep:chrono"]
+service = ["dep:chrono", "dep:md-5"]
 
 [dependencies]
+md-5 = { version = "0.10", optional = true }
 chrono = { version = "0.4", optional = true, default-features = false, features = ["std", "now", "serde"] }
 aes.workspace = true
 base64.workspace = true

@@ -29,8 +29,15 @@ fn redirect(next: &mut Url, reopened: &mut bool) -> Result<()> {
     }
 }
 
-pub(super) async fn resume(ctx: &AccountContext, mode: AccessMode) -> Result<()> {
+pub(super) async fn resume(
+    ctx: &AccountContext,
+    generation: &std::sync::Weak<crate::session::RouteSession>,
+) -> Result<()> {
+    let mode = AccessMode::WebVpn;
     let route = ctx.route(mode);
+    if !generation.ptr_eq(&Arc::downgrade(&route)) {
+        return Err(Error::SessionExpired);
+    }
     auth::prepare(ctx, &route, mode, None).await?;
     let _guard = route.cas.lock().await;
     if !Arc::ptr_eq(&route, &ctx.route(mode)) {

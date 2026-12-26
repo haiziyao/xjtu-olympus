@@ -176,18 +176,31 @@ impl RequestBuilder {
     {
         let url = self.url.as_ref().map_err(Clone::clone)?;
         let mut choice = self.requester.policy.start(&self.requester.ctx, url).await;
-        let first = self.attempt(url, &mut choice, &decode).await;
+        let first = self.attempt(url, &mut choice, true, &decode).await;
         if self.read_only() && first.is_err() && choice.fallback() {
-            return self.attempt(url, &mut choice, &decode).await;
+            return self.attempt(url, &mut choice, true, &decode).await;
         }
         first
     }
 
     #[cfg(feature = "service")]
+    pub(crate) async fn send_once(self) -> Result<Response> {
+        let url = self.url.as_ref().map_err(Clone::clone)?;
+        let mut choice = self.requester.policy.start(&self.requester.ctx, url).await;
+        // 即使是 GET 也可能写入。授权准备后禁止通道回退、重定向和认证重放。
+        self.attempt(url, &mut choice, false, &|response| async {
+            Ok((response, false))
+        })
+        .await
+    }
+
+    #[cfg(feature = "service")]
     pub(crate) async fn send_on(self, choice: &mut crate::routing::Choice) -> Result<Response> {
         let url = self.url.as_ref().map_err(Clone::clone)?;
-        self.attempt(url, choice, &|response| async { Ok((response, false)) })
-            .await
+        self.attempt(url, choice, true, &|response| async {
+            Ok((response, false))
+        })
+        .await
     }
 
     /// GET/POST 等请求的 JSON 快捷入口，拒绝非成功 HTTP 状态和 HTML。
@@ -205,6 +218,11 @@ impl RequestBuilder {
             Ok((value, expired))
         })
         .await
+    }
+
+    #[cfg(feature = "service")]
+    pub(crate) fn logical_target(&self) -> Result<(&Method, &Url)> {
+        Ok((&self.method, self.url.as_ref().map_err(Clone::clone)?))
     }
 
     pub(crate) fn read_only(&self) -> bool {
@@ -233,6 +251,7 @@ impl RequestBuilder {
         &self,
         url: &Url,
         choice: &mut crate::routing::Choice,
+        allow_recovery: bool,
         decode: &F,
     ) -> Result<T>
     where
@@ -266,7 +285,8 @@ impl RequestBuilder {
             if let Some(timeout) = self.timeout {
                 request = request.timeout(timeout)
             }
-            let safe = self.read_only()
+            let safe = allow_recovery
+                && self.read_only()
                 && (crate::RouteTarget::safe_entry(url) || self.safe_service_read(url));
             let mut response = choice.send(request, safe).await?;
             response.extensions_mut().insert(mode);
@@ -279,7 +299,7 @@ impl RequestBuilder {
                     && location(&response)
                         .is_ok_and(|u| origin_is(&u, WEBVPN) && u.path() == "/login"))
                     || (origin_is(url, WEBVPN) && response.status() == 401));
-            let retry = self.read_only() && attempt == 0;
+            let retry = allow_recovery && self.read_only() && attempt == 0;
             if gateway && let Some(id) = gw {
                 route.expire(None, &id);
             } else if (redirect || response.status() == 401)

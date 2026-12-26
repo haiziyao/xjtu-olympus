@@ -1,13 +1,19 @@
 //! Immediate reservations. The school uses GET for mutations. Never route
 //! these through cached campus reads or an auto-login/replay client.
+mod api;
+mod controls;
+pub use api::*;
+pub use controls::Operation as ReservationAction;
 mod login;
-use super::{Error, Services, Sites};
+mod notice;
+use super::{Error, Services, registry};
 use crate::{AccessMode, Requester, routing::Choice};
+use controls::{Controls, Operation};
 use regex::Regex;
 use scraper::{Html, Selector};
 use serde_json::{Value, json};
 use std::{
-    sync::LazyLock,
+    sync::{Arc, LazyLock, Weak},
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
@@ -19,11 +25,6 @@ const SEAT: &str = "/seat/";
 
 pub struct Library<'a>(&'a Services);
 
-impl<'a> Sites<'a> {
-    pub fn library(&self) -> Library<'a> {
-        Library(self.0)
-    }
-}
 fn floor_allowed(floor: &str) -> bool {
     matches!(
         floor,
@@ -70,6 +71,7 @@ impl Library<'_> {
     pub fn reservations(&self) -> ReservationDesk {
         ReservationDesk {
             services: self.0.clone(),
+            generation: Arc::downgrade(&self.0.ctx.route(AccessMode::WebVpn)),
             state: Mutex::default(),
         }
     }
@@ -104,12 +106,12 @@ fn parse_seats(raw: &str) -> super::Result<Vec<String>> {
 struct Ticket {
     area: String,
     seat: String,
-    cancel: Option<String>,
+    controls: Controls,
     status: String,
 }
 impl Ticket {
     fn summary(&self) -> Value {
-        json!({"area":self.area,"seat":self.seat,"canCancel":self.cancel.is_some(),"state":self.status})
+        Reservation::from(self).summary()
     }
 }
 
@@ -123,11 +125,21 @@ fn valid(code: &str) -> bool {
 }
 
 fn seat_line(card: scraper::ElementRef<'_>) -> Option<(String, String)> {
-    let line = card
-        .select(&Selector::parse("hr").unwrap())
-        .next()?
-        .next_sibling()?;
-    let (area, seat) = line.value().as_text()?.trim().rsplit_once('\u{a0}')?;
+    // WebVPN can insert comments and inline elements between the rule and the seat.
+    // Never borrow text from another line or from a control.
+    let rule = card.select(&Selector::parse("hr").unwrap()).next()?;
+    let mut text = String::new();
+    for node in rule.next_siblings() {
+        if let Some(t) = node.value().as_text() {
+            text.push_str(t);
+        } else if let Some(el) = scraper::ElementRef::wrap(node) {
+            if !matches!(el.value().name(), "span" | "b" | "strong" | "em") {
+                break;
+            }
+            text.extend(el.text());
+        }
+    }
+    let (area, seat) = text.trim().rsplit_once(char::is_whitespace)?;
     let (area, seat) = (area.trim(), seat.trim());
     if area.is_empty() || area.len() > 240 || !valid(seat) {
         return None;
@@ -150,21 +162,41 @@ fn completed_history(doc: &Html) -> bool {
     }
     let cards = sel("div.notwell");
     let title = sel(".cta-contents .cta-title");
-    let status = sel(".cta-button h3:not([class])");
+    let status = sel(".cta-button h3");
     let mut count = 0;
     for card in doc.select(&cards) {
         let mut statuses = card.select(&status);
         let Some(state) = statuses.next() else {
             return false;
         };
-        if statuses.next().is_some()
-            || !matches!(
-                state.text().collect::<String>().trim(),
-                "超时未入馆" | "已取消" | "已取消预约" | "正常离馆" | "已离馆" | "已结束"
-            )
-            || !card
-                .select(&title)
-                .any(|el| el.text().any(|s| s.contains("预约座位")))
+        // The school also renders the details link as an h3 after the status.
+        // Only accept this exact secondary heading. Conflicting states stay unknown.
+        if let Some(details) = statuses.next()
+            && (details.text().collect::<String>().trim() != "查看详情信息"
+                || statuses.next().is_some())
+        {
+            return false;
+        }
+        if !matches!(
+            state
+                .text()
+                .collect::<String>()
+                .trim()
+                .trim_end_matches(['。', '！', '!']),
+            "超时未入馆"
+                | "已取消"
+                | "已取消预约"
+                | "正常离馆"
+                | "已离馆"
+                | "已结束"
+                | "已违约"
+                | "已失效"
+                | "超时取消"
+                | "已签退"
+                | "已退座"
+        ) || !card
+            .select(&title)
+            .any(|el| el.text().collect::<String>().contains("预约座位"))
             || seat_line(card).is_none()
         {
             return false;
@@ -202,7 +234,8 @@ fn parse_current(page: &str) -> Result<Option<Ticket>> {
                         | "暂无入馆申请"
                 )
             });
-        return if empty || completed_history(&doc) {
+        let has_records = doc.select(&sel(".notwell, .cta-contents, .cta-button, [onclick*=showConfirmModal], a[href*='?cancel=']")).next().is_some();
+        return if (empty && !has_records) || completed_history(&doc) {
             Ok(None)
         } else {
             Err("LibraryUnknown")
@@ -212,18 +245,7 @@ fn parse_current(page: &str) -> Result<Option<Ticket>> {
         return Err("LibraryUnknown");
     }
     let (area, seat) = seat_line(card).ok_or("LibraryUnknown")?;
-    static ACTION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"^\s*showConfirmModal\(\s*'[^']*'\s*,\s*'cancel'\s*,\s*'([0-9]{1,20})'\s*\)\s*;?\s*$"#).unwrap()
-    });
-    let mut cancel = None;
-    for button in card.select(&sel("[onclick]:not([disabled])")) {
-        if let Some(c) = button.attr("onclick").and_then(|s| ACTION.captures(s)) {
-            if cancel.as_deref().is_some_and(|id| id != &c[1]) {
-                return Err("LibraryUnknown");
-            }
-            cancel = Some(c[1].to_owned());
-        }
-    }
+    let controls = controls::parse(card)?;
     let status = card
         .select(&sel(".cta-button h3:not([class])"))
         .next()
@@ -240,88 +262,138 @@ fn parse_current(page: &str) -> Result<Option<Ticket>> {
         area,
         seat,
         status,
-        cancel,
+        controls,
     }))
 }
 
 trait Site {
     async fn read(&self, path: &str, params: &[(&str, &str)]) -> Result<String>;
-    async fn send_once(&self, path: &str, params: &[(&str, &str)]);
+    async fn send_once(&self, path: &str, params: &[(&str, &str)]) -> Option<String>;
 }
+// WebVPN can return the sign-in form with a successful HTTP status.
+// Only the fixed, read-only endpoints may re-establish a session.
+fn login_body(path: &str, body: &str) -> bool {
+    if !matches!(path, MY | "/seat/my/" | "/seat/my" | "/qseat" | "/qspace")
+        || !body
+            .trim_start_matches(['\u{feff}', ' ', '\t', '\r', '\n'])
+            .starts_with('<')
+    {
+        return false;
+    }
+    let doc = Html::parse_document(body);
+    doc.select(&Selector::parse("form input[type=password],form[action^='/auth/login/']").unwrap())
+        .next()
+        .is_some()
+}
+
 struct Live<'a> {
     services: &'a Services,
-    bound: std::sync::OnceLock<(AccessMode, Requester)>,
+    bound: std::sync::OnceLock<Requester>,
+    generation: Weak<crate::session::RouteSession>,
 }
 impl<'a> Live<'a> {
     fn new(services: &'a Services) -> Self {
         Self {
             services,
             bound: Default::default(),
+            generation: Arc::downgrade(&services.ctx.route(AccessMode::WebVpn)),
         }
     }
     async fn read_only(&self, path: &str, params: &[(&str, &str)]) -> super::Result<String> {
         let ctx = &self.services.ctx;
-        let mut choice = match self.bound.get() {
-            Some((mode, _)) => Choice::fixed(*mode),
-            None => {
-                self.services
-                    .policy
-                    .start(ctx, &url::Url::parse(BASE).unwrap())
-                    .await
-            }
-        };
-        let mut first = self.get(&mut choice, path, params).await;
-        if first.is_err() && choice.fallback() {
-            first = self.get(&mut choice, path, params).await;
+        // The logical origin speaks HTTP. Never send credentials to it directly,
+        // even when a cached route is available or a caller forces Direct.
+        if self.services.policy == crate::AccessPolicy::Direct {
+            return Err(Error::UnsupportedRoute);
         }
-        if matches!(&first, Err(crate::Error::Http(_,status)) if matches!(status.as_u16(),301..=303|307|308|401))
+        let mut choice = Choice::fixed(AccessMode::WebVpn);
+        let first = self.get(&mut choice, path, params).await;
+        if matches!(&first, Err(Error::Request(crate::Error::Http(_,status))) if matches!(status.as_u16(),301..=303|307|308|401))
+            || matches!(&first,Ok(body) if login_body(path,body))
         {
-            login::resume(ctx, choice.mode)
+            login::resume(ctx, &self.generation)
                 .await
                 .map_err(|_| Error::Authorization("图书馆"))?;
-            return Ok(self.get(&mut choice, path, params).await?);
+            let refreshed = self.get(&mut choice, path, params).await?;
+            if login_body(path, &refreshed) {
+                return Err(Error::Authorization("图书馆"));
+            }
+            return Ok(refreshed);
         }
-        Ok(first?)
+        first
     }
     async fn get(
         &self,
         choice: &mut Choice,
         path: &str,
         params: &[(&str, &str)],
-    ) -> crate::Result<String> {
+    ) -> super::Result<String> {
         let ctx = &self.services.ctx;
+        let endpoint = match path {
+            "/qspace" => registry::read_url(61, registry::Auth::Library)?,
+            "/qseat" => registry::read_url(62, registry::Auth::Library)?,
+            MY if params.is_empty() => mutation_url(MY).ok_or(Error::UnsupportedRoute)?,
+            "/seat/my/" if params.is_empty() => "http://rg.lib.xjtu.edu.cn:8086/seat/my/",
+            "/seat/my" if params.is_empty() => "http://rg.lib.xjtu.edu.cn:8086/seat/my",
+            _ => return Err(Error::UnsupportedRoute),
+        };
         let mode = choice.mode;
-        let client = if let Some((_, client)) = self.bound.get() {
+        let client = if let Some(client) = self.bound.get() {
             client.clone()
         } else {
             let route = ctx.route(mode);
+            if !self.generation.ptr_eq(&Arc::downgrade(&route)) {
+                return Err(crate::Error::SessionExpired.into());
+            }
             crate::auth::prepare(ctx, &route, mode, None).await?;
             self.services.client().bind(mode, &route)
         };
         let mut req = client
-            .get(format!("{BASE}{path}"))
+            .get(endpoint)
             .header("Referer", format!("{BASE}{SEAT}"))
             .header("Cache-Control", "no-store");
         if !params.is_empty() {
             req = req.query(params);
         }
-        if path != MY {
+        if !matches!(path, MY | "/seat/my/" | "/seat/my") {
             req = req
                 .header("X-Requested-With", "XMLHttpRequest")
                 .header("Accept", "application/json, text/javascript, */*; q=0.01");
         }
         let response = req.send_on(choice).await?;
-        self.bound.get_or_init(|| (mode, client));
+        self.bound.get_or_init(|| client);
         if response.status().as_u16() != 200 {
-            return Err(crate::Error::Http("图书馆", response.status()));
+            return Err(crate::Error::Http("图书馆", response.status()).into());
         }
-        response.text().await.map_err(|_| crate::Error::Transport)
+        response
+            .text()
+            .await
+            .map_err(|_| crate::Error::Transport.into())
     }
 }
+// The only GET mutation targets. The same /my/ path without a query is a
+// read, but the operation as registered must never authorize automatic replay.
+fn mutation_url(path: &str) -> Option<&'static str> {
+    let id = match path {
+        SEAT => 103,
+        "/updateseat/" => 104,
+        MY => 105,
+        _ => return None,
+    };
+    let op = registry::operation(id);
+    (op.route == registry::Route::WebVpn
+        && op.auth == registry::Auth::Library
+        && op.effect == registry::Effect::Write
+        && op.method == reqwest::Method::GET
+        && op.url.strip_prefix(BASE) == Some(path))
+    .then_some(op.url)
+}
+
 impl Site for Live<'_> {
     async fn read(&self, path: &str, params: &[(&str, &str)]) -> Result<String> {
         self.read_only(path, params).await.map_err(|e| match e {
             Error::Authorization(_) => "LibraryLogin",
+            Error::UnsupportedRoute => "UnsupportedRoute",
             Error::Request(crate::Error::Http(_, status)) => match status.as_u16() {
                 301..=303 | 307 | 308 | 401 => "LibraryLogin",
                 403 => "LibraryDenied",
@@ -330,24 +402,59 @@ impl Site for Live<'_> {
             _ => "Unavailable",
         })
     }
-    async fn send_once(&self, path: &str, params: &[(&str, &str)]) {
+    async fn send_once(&self, path: &str, params: &[(&str, &str)]) -> Option<String> {
         // No redirect following. Even a transport failure can mean a committed
         // mutation. Only the subsequent GET /my/ can establish current state.
-        let Some((_, client)) = self.bound.get() else {
-            return;
-        };
-        let _ = client
-            .get(format!("{BASE}{path}"))
+        let client = self.bound.get()?;
+        let response = client
+            .get(mutation_url(path)?)
             .header("Referer", format!("{BASE}{SEAT}"))
             .header("Cache-Control", "no-store")
             .query(params)
-            .send()
-            .await;
+            .send_once()
+            .await
+            .ok()?;
+        notice::read(response).await
     }
 }
 
 async fn current(site: &impl Site) -> Result<Option<Ticket>> {
-    parse_current(&site.read(MY, &[]).await?)
+    read_record(site, None).await
+}
+
+async fn read_record(
+    site: &impl Site,
+    notice: Option<&mut Option<String>>,
+) -> Result<Option<Ticket>> {
+    // Try alternate read pages only when the primary route has no booking markup.
+    // Never use a fallback to override a conflicting card or replay an action.
+    for path in [MY, "/seat/my/", "/seat/my"] {
+        let page = match site.read(path, &[]).await {
+            Ok(page) => page,
+            Err("Unavailable") if path != MY => continue,
+            Err(code) => return Err(code),
+        };
+        match parse_current(&page) {
+            Err("LibraryUnknown") => {
+                let doc = Html::parse_document(&page);
+                let records = Selector::parse(".well, .notwell, .cta-contents, .cta-button, [onclick*=showConfirmModal], a[href*='?cancel=']").unwrap();
+                if doc.select(&records).next().is_some() {
+                    return Err("LibraryRecordFormat");
+                }
+            }
+            result => {
+                if let Some(dest) = notice
+                    && dest.is_none()
+                    && path == MY
+                    && result.is_ok()
+                {
+                    *dest = notice::flash(&page);
+                }
+                return result;
+            }
+        }
+    }
+    Err("LibraryRecordPage")
 }
 
 #[derive(Debug)]
@@ -357,17 +464,18 @@ struct Area {
 }
 impl Area {
     fn parse(p: &Value) -> Result<Self> {
-        let floor = p["floor"].as_str().ok_or("Rejected")?;
-        if !floor_allowed(floor) {
+        Self::new(
+            p["floor"].as_str().ok_or("Rejected")?,
+            p["area"].as_str().ok_or("Rejected")?,
+        )
+    }
+    fn new(floor: &str, id: &str) -> Result<Self> {
+        if !floor_allowed(floor) || !area_code(id) {
             return Err("Rejected");
         }
         Ok(Self {
             floor: floor.into(),
-            id: p["area"]
-                .as_str()
-                .filter(|s| area_code(s))
-                .ok_or("Rejected")?
-                .into(),
+            id: id.into(),
         })
     }
     async fn load(&self, site: &impl Site) -> Result<(String, Vec<String>)> {
@@ -385,13 +493,22 @@ impl Area {
         let raw = site.read("/qseat", &[("sp", &self.id)]).await?;
         Ok((name.into(), parse_seats(&raw).map_err(|_| "Parse")?))
     }
-    async fn check(&self, site: &impl Site, seat: &str) -> Result<String> {
+    async fn check(
+        &self,
+        site: &impl Site,
+        seat: &str,
+        original: Option<&Ticket>,
+    ) -> Result<String> {
         let (name, free) = self.load(site).await?;
         if !free.iter().any(|s| s == seat) {
             return Err("LibraryTaken");
         }
-        if current(site).await?.is_some() {
-            return Err("LibraryExisting");
+        if current(site).await?.as_ref() != original {
+            return Err(if original.is_some() {
+                "LibraryChanged"
+            } else {
+                "LibraryExisting"
+            });
         }
         Ok(name)
     }
@@ -399,12 +516,59 @@ impl Area {
 
 enum Action {
     Book(Area, String, String),
-    Cancel(Ticket),
+    Change(Area, String, String, Ticket),
+    Manage(Operation, Ticket),
+}
+impl Action {
+    async fn choose(site: &impl Site, area: Area, seat: &str, change: bool) -> Result<Self> {
+        if !valid(seat) {
+            return Err("Rejected");
+        }
+        if !change {
+            let name = area.check(site, seat, None).await?;
+            return Ok(Self::Book(area, name, seat.into()));
+        }
+        let old = current(site).await?.ok_or("LibraryChanged")?;
+        if !old.controls.change {
+            return Err("LibraryNoAction");
+        }
+        let name = area.check(site, seat, Some(&old)).await?;
+        if name == old.area && seat == old.seat {
+            return Err("LibraryExisting");
+        }
+        Ok(Self::Change(area, name, seat.into(), old))
+    }
+
+    async fn manage(site: &impl Site, op: Operation) -> Result<Self> {
+        let absent = if op == Operation::Cancel {
+            "LibraryNoCancel"
+        } else {
+            "LibraryNoAction"
+        };
+        let t = current(site).await?.ok_or(absent)?;
+        if !t.controls.ids.contains_key(&op) {
+            return Err(if t.controls.unreadable {
+                "LibraryActionUnknown"
+            } else {
+                absent
+            });
+        }
+        Ok(Self::Manage(op, t))
+    }
 }
 struct Draft {
     token: u64,
     expires: Instant,
     action: Action,
+}
+impl Draft {
+    fn new(token: u64, action: Action) -> Self {
+        Self {
+            token,
+            expires: Instant::now() + Duration::from_secs(60),
+            action,
+        }
+    }
 }
 #[derive(Default)]
 struct State {
@@ -414,6 +578,7 @@ struct State {
 /// 绑定账号的即时预约。写入前需显式确认，一次性令牌仅在本实例有效。
 pub struct ReservationDesk {
     services: Services,
+    generation: Weak<crate::session::RouteSession>,
     state: Mutex<State>,
 }
 impl ReservationDesk {
@@ -423,6 +588,10 @@ impl ReservationDesk {
         let result = async {
             let mut state = self.state.try_lock().map_err(|_| "LibraryBusy")?;
             let site = Live::new(&self.services);
+            if !self.generation.ptr_eq(&site.generation) {
+                state.draft = None;
+                return Err("LibraryExpired");
+            }
             state.call(&site, p).await
         }
         .await;
@@ -450,20 +619,23 @@ impl State {
                 let (area, free) = Area::parse(p)?.load(site).await?;
                 return Ok(json!({"area":area,"free":free}));
             }
-            Some("prepare") => {
+            Some(kind @ ("prepare" | "prepareChange")) => {
                 self.draft = None;
                 let area = Area::parse(p)?;
-                let seat = p["seat"].as_str().filter(|s| valid(s)).ok_or("Rejected")?;
-                let name = area.check(site, seat).await?;
-                Action::Book(area, name, seat.into())
+                let seat = p["seat"].as_str().ok_or("Rejected")?;
+                Action::choose(site, area, seat, kind == "prepareChange").await?
             }
-            Some("prepareCancel") => {
+            Some(
+                kind @ ("prepareCancel" | "prepareCheckin" | "prepareLeave" | "prepareReturn"),
+            ) => {
                 self.draft = None;
-                let ticket = current(site)
-                    .await?
-                    .filter(|t| t.cancel.is_some())
-                    .ok_or("LibraryNoCancel")?;
-                Action::Cancel(ticket)
+                let op = match kind {
+                    "prepareCancel" => Operation::Cancel,
+                    "prepareCheckin" => Operation::Checkin,
+                    "prepareLeave" => Operation::Leave,
+                    _ => Operation::Return,
+                };
+                Action::manage(site, op).await?
             }
             Some("confirm") => {
                 let draft = self.draft.take().ok_or("LibraryExpired")?;
@@ -473,42 +645,63 @@ impl State {
                 {
                     return Err("LibraryExpired");
                 }
-                return submit(site, draft).await;
+                return submit(site, draft).await.map(ReservationOutcome::into_json);
             }
             _ => return Err("Rejected"),
         };
         self.serial += 1;
         let mut data = match &action {
             Action::Book(_, name, seat) => json!({"area":name,"seat":seat,"cancel":false}),
-            Action::Cancel(t) => json!({"area":t.area,"seat":t.seat,"cancel":true}),
+            Action::Manage(op, t) => {
+                json!({"operation":op.key(),"area":t.area,"seat":t.seat,"cancel":*op==Operation::Cancel})
+            }
+            Action::Change(_, name, seat, t) => {
+                json!({"operation":"change","from":t.summary(),"area":name,"seat":seat})
+            }
         };
         data["token"] = json!(self.serial);
-        self.draft = Some(Draft {
-            token: self.serial,
-            expires: Instant::now() + Duration::from_secs(60),
-            action,
-        });
+        self.draft = Some(Draft::new(self.serial, action));
         Ok(data)
     }
 }
 
-async fn submit(site: &impl Site, draft: Draft) -> Result<Value> {
+async fn submit(site: &impl Site, draft: Draft) -> Result<ReservationOutcome> {
+    if Instant::now() >= draft.expires {
+        return Err("LibraryExpired");
+    }
     let (path, params) = match &draft.action {
         Action::Book(area, name, seat) => {
-            if area.check(site, seat).await? != *name {
+            if area.check(site, seat, None).await? != *name {
                 return Err("LibraryArea");
             }
             (SEAT, [("kid", seat.as_str()), ("sp", area.id.as_str())])
         }
-        Action::Cancel(ticket) => {
+        Action::Change(area, name, seat, old) => {
+            if area.check(site, seat, Some(old)).await? != *name {
+                return Err("LibraryArea");
+            }
+            (
+                "/updateseat/",
+                [("kid", seat.as_str()), ("sp", area.id.as_str())],
+            )
+        }
+        Action::Manage(op, ticket) => {
             if current(site).await?.as_ref() != Some(ticket) {
                 return Err("LibraryChanged");
             }
             (
                 MY,
                 [
-                    ("cancel", "1"),
-                    ("ri", ticket.cancel.as_deref().ok_or("LibraryNoCancel")?),
+                    (op.param(), "1"),
+                    (
+                        "ri",
+                        ticket
+                            .controls
+                            .ids
+                            .get(op)
+                            .ok_or("LibraryNoAction")?
+                            .as_str(),
+                    ),
                 ],
             )
         }
@@ -516,15 +709,43 @@ async fn submit(site: &impl Site, draft: Draft) -> Result<Value> {
     if Instant::now() >= draft.expires {
         return Err("LibraryExpired");
     }
-    site.send_once(path, &params).await;
-    let after = current(site).await.map_err(|_| "LibraryUnknown")?;
+    let mut denial = site.send_once(path, &params).await;
+    let after = read_record(site, Some(&mut denial))
+        .await
+        .map_err(|_| "LibraryUnknown")?;
     match (&draft.action, &after) {
         (Action::Book(_, name, seat), Some(t)) if name == &t.area && seat == &t.seat => {
-            Ok(json!({"ticket":t.summary(),"result":"booked"}))
+            Ok(ReservationOutcome::Booked(t.into()))
         }
-        (Action::Cancel(_), None) => Ok(json!({"result":"cancelled"})),
+        (Action::Change(_, name, seat, _), Some(t)) if name == &t.area && seat == &t.seat => {
+            Ok(ReservationOutcome::Changed(t.into()))
+        }
+        (Action::Manage(op, old), Some(t))
+            if *op != Operation::Cancel
+                && old.area == t.area
+                && old.seat == t.seat
+                && !t.controls.ids.contains_key(op)
+                && !t.controls.unreadable
+                && t.status != old.status
+                && !t.status.is_empty() =>
+        {
+            Ok(ReservationOutcome::Updated(*op, t.into()))
+        }
+        (Action::Manage(Operation::Cancel, _), None) => Ok(ReservationOutcome::Cancelled),
+        // A school notice is not proof of success. Only surface it when the
+        // read-back confirms the previous state, never over a changed record.
+        (Action::Book(..), None) => rejected(denial),
+        (Action::Change(_, _, _, old) | Action::Manage(_, old), Some(now)) if old == now => {
+            rejected(denial)
+        }
         _ => Err("LibraryUnknown"),
     }
+}
+
+fn rejected(reason: Option<String>) -> Result<ReservationOutcome> {
+    reason
+        .map(ReservationOutcome::Rejected)
+        .ok_or("LibraryUnknown")
 }
 
 #[cfg(test)]

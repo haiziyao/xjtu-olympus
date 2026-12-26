@@ -88,7 +88,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -99,7 +99,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -526,7 +526,7 @@ dependencies = [
  "url",
  "windows",
  "xjtu-charon-core",
- "xjtu-login-core 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "xjtu-login-core 0.2.0",
  "zeroize",
 ]
 
@@ -540,7 +540,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "xjtu-charon-core",
- "xjtu-login-core 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "xjtu-login-core 0.2.0",
 ]
 
 [[package]]
@@ -553,7 +553,7 @@ dependencies = [
  "tokio",
  "url",
  "xjtu-charon-core",
- "xjtu-login-core 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "xjtu-login-core 0.2.0",
 ]
 
 [[package]]
@@ -1004,7 +1004,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2516,6 +2516,16 @@ name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
+
+[[package]]
+name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest",
+]
 
 [[package]]
 name = "memchr"
@@ -5994,15 +6004,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "windows-sys"
-version = "0.101.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
-dependencies = [
- "windows-link 0.101.0",
-]
-
-[[package]]
 name = "windows-targets"
 version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6378,14 +6379,13 @@ dependencies = [
 [[package]]
 name = "xjtu-login-core"
 version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92f6209123bdac3c4d822c08cbc602dd024a5e436a052efcbee88db9b33068d3"
 dependencies = [
  "aes",
- "axum",
  "base64 0.22.1",
  "cfb-mode",
- "chrono",
  "hex",
- "http",
  "rand 0.8.8",
  "regex",
  "reqwest 0.12.28",
@@ -6403,14 +6403,16 @@ dependencies = [
 
 [[package]]
 name = "xjtu-login-core"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92f6209123bdac3c4d822c08cbc602dd024a5e436a052efcbee88db9b33068d3"
+version = "0.3.0"
 dependencies = [
  "aes",
+ "axum",
  "base64 0.22.1",
  "cfb-mode",
+ "chrono",
  "hex",
+ "http",
+ "md-5",
  "rand 0.8.8",
  "regex",
  "reqwest 0.12.28",

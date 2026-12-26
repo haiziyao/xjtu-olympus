@@ -91,14 +91,13 @@ impl<T> From<Result<T>> for Part<T> {
         }
     }
 }
-async fn selected<T>(enabled: bool, f: impl Future<Output = Result<T>>) -> Part<T> {
+async fn selected<T>(enabled: bool, f: impl IntoFuture<Output = Result<T>>) -> Part<T> {
     if enabled {
         f.await.into()
     } else {
         Part::NotRequested
     }
 }
-pub struct Composite<'a>(pub(crate) &'a Services);
 
 // 选项只记录意图。构建查询不会发请求，await 后才轮询选中的数据源。
 macro_rules! query {
@@ -136,42 +135,38 @@ macro_rules! query {
     };
 }
 
-#[derive(Clone)]
-pub struct SpaceWindow {
-    pub date: NaiveDate,
-    pub campus: String,
-    pub building: String,
-    pub start: u8,
-    pub end: u8,
-    pub library_area: String,
-}
-impl<'a> Composite<'a> {
+impl<'a> Profile<'a> {
+    /// 默认只取学堂本人资料，其他来源需显式选择。
     pub fn me(&self) -> MeQuery<'a> {
         MeQuery::new(self.0, ())
     }
+}
+impl<'a> Agenda<'a> {
     pub fn today(&self) -> ScheduleQuery<'a> {
-        self.schedule(DateRange::today())
+        self.range(DateRange::today())
     }
-    pub fn schedule(&self, range: DateRange) -> ScheduleQuery<'a> {
+    pub fn range(&self, range: DateRange) -> ScheduleQuery<'a> {
         ScheduleQuery::new(self.0, range)
     }
+}
+impl<'a> Academic<'a> {
     pub fn semester(&self, term: impl Into<String>) -> SemesterQuery<'a> {
         SemesterQuery::new(self.0, term.into())
     }
+}
+impl<'a> Learning<'a> {
     pub fn course(&self, id: u64) -> CourseQuery<'a> {
         CourseQuery::new(self.0, id)
     }
+}
+impl<'a> Tasks<'a> {
     pub fn pending(&self) -> PendingQuery<'a> {
         PendingQuery::new(self.0, ())
     }
-    pub fn wallet(&self, range: DateRange) -> WalletQuery<'a> {
+}
+impl<'a> Finance<'a> {
+    pub fn summary(&self, range: DateRange) -> WalletQuery<'a> {
         WalletQuery::new(self.0, range)
-    }
-    pub fn spaces(&self, window: SpaceWindow) -> SpacesQuery<'a> {
-        SpacesQuery::new(self.0, window)
-    }
-    pub fn inbox(&self) -> InboxQuery<'a> {
-        InboxQuery::new(self.0, vec![Channel::Dean])
     }
 }
 /// 只用 LMS 的学年学期前缀判定归属，无法可靠判定的课程单独计数。
@@ -228,6 +223,7 @@ query!(
     MeQuery,
     Me,
     (),
+    with_enrollment,
     gpa,
     term,
     courses,
@@ -251,13 +247,14 @@ impl MeQuery<'_> {
         let a = s.academic();
         let month = DateRange::month_to_date();
         let l = s.learning();
-        let (student, enrollment) = tokio::join!(p.student(), p.enrollment());
+        let (student, enrollment) =
+            tokio::join!(p.student(), selected(self.with_enrollment, p.enrollment()));
         if student.as_ref().is_err_and(Error::identity_conflict)
-            || enrollment.as_ref().is_err_and(Error::identity_conflict)
+            || enrollment.error().is_some_and(Error::identity_conflict)
         {
             return Err(Error::Identity);
         }
-        if let (Ok(st), Ok(en)) = (&student, &enrollment)
+        if let (Ok(st), Part::Ready(en)) = (&student, &enrollment)
             && st.user_no != en.student_no
         {
             return Err(Error::Identity);
@@ -270,7 +267,7 @@ impl MeQuery<'_> {
                 if !(self.balance || self.monthly_spent || self.coupons) {
                     return Ok(None);
                 }
-                let mut q = s.composite().wallet(month);
+                let mut q = s.finance().summary(month);
                 q.balance = self.balance;
                 q.spent = self.monthly_spent;
                 q.coupons = self.coupons;
@@ -291,10 +288,10 @@ impl MeQuery<'_> {
         };
         let (exams, evaluations) = tokio::join!(
             selected(self.exams, async {
-                s.site().jwxt().exams(current()?).await
+                s.academic().exams().term(current()?).await
             }),
             selected(self.evaluations, async {
-                s.site().jwxt().evaluations(current()?).await
+                s.academic().evaluations(current()?).await
             })
         );
         exams.check_identity()?;
@@ -317,7 +314,7 @@ impl MeQuery<'_> {
             coupon_count: coupons.derive(|rows| Ok(rows.len())),
             evaluation_count: evaluations.derive(|rows| Ok(rows.len())),
             student: student.into(),
-            enrollment: enrollment.into(),
+            enrollment,
             term,
             summary,
             courses,
@@ -500,7 +497,7 @@ impl CourseQuery<'_> {
         );
         activities.check_identity()?;
         homework.check_identity()?;
-        let submissions = if d || self.submissions {
+        let submissions = if self.submissions {
             match &activities {
                 Part::Ready(items) => assignment_statuses(&l, items).await.into(),
                 Part::Failed(e) => Part::Failed(e.clone()),
@@ -534,14 +531,13 @@ impl PendingQuery<'_> {
         let d = self.defaults();
         let s = self.svc;
         let l = s.learning();
-        let p = s.portal();
+        let p = s.tasks();
         let (homework, portal, evaluations) = tokio::join!(
             selected(d || self.homework, l.todos()),
             selected(d || self.portal, p.todos(1)),
             selected(self.evaluations, async {
-                s.site()
-                    .jwxt()
-                    .evaluations(&s.academic().term().await?)
+                s.academic()
+                    .evaluations(s.academic().current_term().await?)
                     .await
             })
         );
@@ -650,74 +646,6 @@ impl WalletQuery<'_> {
         })
     }
 }
-pub struct Spaces {
-    pub rooms: Part<Vec<Value>>,
-    pub seats_now: Part<Vec<String>>,
-    pub buses: Part<Vec<Value>>,
-}
-query!(SpacesQuery, Spaces, SpaceWindow, rooms, seats, buses);
-impl SpacesQuery<'_> {
-    async fn run(self) -> Result<Spaces> {
-        let w = &self.arg;
-        let d = self.defaults();
-        let sites = self.svc.site();
-        let lib = sites.library();
-        let bus = sites.bus();
-        let (rooms, seats_now, buses) = tokio::join!(
-            selected(d || self.rooms, async {
-                self.svc
-                    .academic()
-                    .source()?
-                    .rooms(&w.campus, &w.building, w.date, w.start, w.end)
-                    .await
-            }),
-            selected(d || self.seats, lib.free_seats(&w.library_area)),
-            selected(self.buses, bus.lines(w.date))
-        );
-        rooms.check_identity()?;
-        seats_now.check_identity()?;
-        buses.check_identity()?;
-        Ok(Spaces {
-            rooms,
-            seats_now,
-            buses,
-        })
-    }
-}
-pub struct Inbox {
-    pub messages: Part<Vec<Value>>,
-    pub notices: Vec<(Channel, Part<Vec<Notice>>)>,
-}
-query!(InboxQuery, Inbox, Vec<Channel>, messages, notices);
-impl InboxQuery<'_> {
-    pub fn channels(mut self, channels: &[Channel]) -> Self {
-        self.arg.clear();
-        for c in channels {
-            if !self.arg.contains(c) {
-                self.arg.push(*c)
-            }
-        }
-        self.notices()
-    }
-    async fn run(self) -> Result<Inbox> {
-        let d = self.defaults();
-        let s = self.svc;
-        let p = s.portal();
-        let (messages, notices) =
-            tokio::join!(selected(d || self.messages, p.messages(1)), async {
-                let mut list = vec![];
-                if d || self.notices {
-                    for c in self.arg {
-                        list.push((c, s.notices().latest(c).await.into()))
-                    }
-                }
-                list
-            });
-        messages.check_identity()?;
-        Ok(Inbox { messages, notices })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

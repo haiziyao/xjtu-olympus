@@ -1,42 +1,77 @@
-//! 带来源的校园数据。图书馆写操作需单独准备并确认。应用持有账号，所有请求共享同一个 AccountContext。
-//!
-//! 通过 `service` 特性启用。按需选择站点、领域或组合查询。
+//! 校园服务。按业务选择方法，使用独立的匿名客户端读取公开资源。
 //!
 //! ```no_run
 //! use xjtu_login_core::service::prelude::*;
 //! # async fn overview(ctx: &AccountContext) -> Result<()> {
-//! let me = ctx.services().composite().me().term().balance().await?;
+//! let rows = PublicServices::new().notices().latest(Channel::Dean).await?;
+//! let svc = ctx.services();
+//! let me = svc.profile().me().with_enrollment().await?;
 //! let student = me.student.require()?;
-//! let balance_in_cents = me.balance.value();
+//! let grades = svc.academic().grades().term("2025-2026-1").await?;
 //! # Ok(())
 //! # }
 //! ```
+//! 站点和组合方法仅由业务入口编排。
+//! ```compile_fail
+//! use xjtu_login_core::service::Services;
+//! fn legacy(svc: Services) { let _ = svc.site(); }
+//! ```
+//! ```compile_fail
+//! use xjtu_login_core::service::Services;
+//! fn legacy(svc: Services) { let _ = svc.composite(); }
+//! ```
+//! 匿名入口在编译期排除账号操作。
+//! ```compile_fail
+//! use xjtu_login_core::service::PublicServices;
+//! let _ = PublicServices::new().academic();
+//! ```
 mod academic;
+mod attendance;
 mod campus;
 mod composite;
+mod extension;
 mod learning;
 mod library;
-pub use library::{Library, ReservationDesk};
+mod portal;
 mod public;
+mod registry;
+mod sports;
 mod token;
 
 use crate::{AccountContext, Requester, Value};
 pub use academic::*;
+pub use attendance::*;
 pub use campus::*;
 pub use chrono::NaiveDate;
 pub use composite::*;
+pub use extension::*;
 pub use learning::*;
+pub use library::*;
+pub use portal::*;
 pub use public::*;
 use serde_json::json;
+pub use sports::*;
 use thiserror::Error;
 
 pub mod prelude {
-    pub use super::{Channel, DateRange, Error, NaiveDate, Part, Result, Services, SpaceWindow};
+    pub use super::{
+        Channel, DateRange, Error, FitnessClass, FitnessExemption, FitnessSlot, Homework,
+        LeaveApplication, LeaveKind, NaiveDate, NaiveDateTime, Part, PublicServices,
+        ReservationAction, Result, RoomWindow, Seat, Services, SportsOrder,
+    };
     pub use crate::{AccessPolicy, Account, AccountContext};
 }
 
 #[derive(Debug, Error, Clone)]
 pub enum Error {
+    #[error("{0} 草稿已失效，请重新核对")]
+    DraftExpired(&'static str),
+    #[error("{0} 结果未知，先核对业务记录，禁止自动重试")]
+    OutcomeUnknown(&'static str),
+    #[error(transparent)]
+    Reservation(#[from] ReservationError),
+    #[error("{operation} 返回业务错误 {code}")]
+    Business { operation: &'static str, code: i64 },
     #[error("尚未支持该数据源 {0}")]
     Unsupported(&'static str),
     #[error(transparent)]
@@ -94,11 +129,8 @@ impl Services {
     fn client(&self) -> Requester {
         self.ctx.requester().policy(self.policy)
     }
-    pub fn site(&self) -> Sites<'_> {
+    fn site(&self) -> Sites<'_> {
         Sites(self)
-    }
-    pub fn composite(&self) -> Composite<'_> {
-        Composite(self)
     }
     pub fn profile(&self) -> Profile<'_> {
         Profile(self)
@@ -112,17 +144,11 @@ impl Services {
     pub fn finance(&self) -> Finance<'_> {
         Finance(self)
     }
-    pub fn timetable(&self) -> Attendance<'_> {
+    pub fn timetable(&self) -> Timetable<'_> {
         self.site().attendance()
     }
-    pub fn portal(&self) -> Portal<'_> {
-        self.site().ywtb()
-    }
-    pub fn notices(&self) -> Notices<'_> {
-        self.site().notices()
-    }
 }
-pub struct Sites<'a>(&'a Services);
+struct Sites<'a>(&'a Services);
 pub struct Profile<'a>(&'a Services);
 pub struct Finance<'a>(&'a Services);
 pub struct Learning<'a>(&'a Services);

@@ -69,11 +69,32 @@ impl Services {
     }
 }
 
-fn expired(result: &crate::Result<Value>) -> bool {
+fn expired(site: SsoSite, result: &crate::Result<Value>) -> bool {
     match result {
         Err(crate::Error::Http(_, status)) => status.as_u16() == 401,
+        Ok(v)
+            if matches!(site, SsoSite::Undergraduate | SsoSite::Postgraduate)
+                && (v["code"] == 4001 || v["code"] == "4001") =>
+        {
+            true
+        }
+        Ok(v) if site == SsoSite::Sports && super::sports::expired(v) => true,
         Ok(v) => v["code"] == 401 || v["code"] == "401" || v["error"] == "invalid_token",
         _ => false,
+    }
+}
+impl From<SsoSite> for registry::Auth {
+    fn from(site: SsoSite) -> Self {
+        match site {
+            SsoSite::Portal => Self::Portal,
+            SsoSite::Hello => Self::Hello,
+            SsoSite::Card => Self::Card,
+            SsoSite::Coupons => Self::Coupons,
+            SsoSite::Undergraduate => Self::Undergraduate,
+            SsoSite::Postgraduate => Self::Postgraduate,
+            SsoSite::JwApp => Self::JwApp,
+            SsoSite::Sports => Self::Sports,
+        }
     }
 }
 impl SiteToken {
@@ -99,6 +120,43 @@ impl SiteToken {
                 self.services.exchange(self.site, grant).await
             })
             .await
+    }
+
+    /// 一次性变更。仅接受已登记的业务目标。发出后不再重新换票或换通道。
+    pub(super) async fn write_once(
+        &self,
+        id: u8,
+        build: impl FnOnce(&Requester, &str) -> RequestBuilder,
+    ) -> Result<Value> {
+        self.check_generation()?;
+        let op = registry::operation(id);
+        if op.effect != registry::Effect::Write
+            || op.auth != self.site.into()
+            || op.route == registry::Route::Blocked
+        {
+            return Err(Error::Unsupported("未授权的写入目标"));
+        }
+        let flight = self.flight_on(&mut Choice::fixed(self.mode)).await?;
+        let value = flight
+            .get()
+            .ok_or(Error::Authorization("站点令牌"))?
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let request = build(&self.client, value);
+        let (method, url) = request.logical_target()?;
+        if !op.permits(self.site.into(), method, url) {
+            return Err(Error::Unsupported("写入地址或方法不匹配"));
+        }
+        self.check_generation()?;
+        let response = request
+            .send_once()
+            .await
+            .map_err(|_| Error::OutcomeUnknown("业务操作"))?;
+        let result = crate::request::json_body(response).await;
+        if expired(self.site, &result) {
+            self.cache.invalidate(&flight);
+        }
+        result.map_err(|_| Error::OutcomeUnknown("业务操作"))
     }
 
     /// 仅用于无副作用的业务查询。原认证交换和回调票据不会重放。
@@ -140,16 +198,22 @@ impl SiteToken {
                 .as_ref()
                 .map_err(Clone::clone)?;
             let request = build(&token.client, value);
+            // 验证最终业务请求，不能只凭换票入口或共享域名决定令牌可发送的目标。
+            let (method, url) = request.logical_target()?;
+            let op = registry::checked_read(token.site.into(), method, url)?;
             let result = if request.read_only() {
                 let response = request.send_on(choice).await?;
                 crate::request::json_body(response).await
             } else {
                 request.send_json().await
             };
-            if !expired(&result) {
+            if !expired(token.site, &result) {
                 return result.map_err(Into::into);
             }
             token.cache.invalidate(&flight);
+            if !op.allows_refresh() {
+                break;
+            }
         }
         Err(Error::Authorization("站点令牌"))
     }
@@ -160,6 +224,99 @@ mod tests {
     use super::*;
     use crate::Account;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn token_cannot_be_sent_to_other_profiles_or_writes() {
+        use crate::routing::tests::{Fixture, MOCK};
+        let ctx = AccountContext::builder(Account::new("synthetic", "unused".into()).unwrap())
+            .visitor_id("local-test")
+            .build()
+            .unwrap();
+        let site = SsoSite::Undergraduate;
+        ctx.route_extension::<Tokens>(AccessMode::Direct)
+            .0
+            .acquire(site, async { Ok("synthetic".into()) })
+            .await
+            .unwrap();
+        let token = ctx
+            .services()
+            .policy(crate::AccessPolicy::Direct)
+            .site_token(site)
+            .await
+            .unwrap();
+        let fixture = Fixture::new(false).await;
+        for id in [1, 31, 34, 54] {
+            let op = registry::operation(id);
+            let attempt = token.read(|client, value| {
+                client
+                    .request(op.method.clone(), op.url)
+                    .header("X-Business-Token", value)
+            });
+            assert!(matches!(
+                MOCK.scope(fixture.clone(), attempt).await,
+                Err(Error::Unsupported(_))
+            ));
+        }
+        assert_eq!(fixture.counts(), [0, 0, 0]);
+    }
+
+    #[tokio::test]
+    async fn only_registered_mutations_can_be_sent_and_never_replayed() {
+        use crate::routing::tests::{Fixture, MOCK};
+        let ctx = AccountContext::builder(Account::new("synthetic", "unused".into()).unwrap())
+            .visitor_id("loopback")
+            .build()
+            .unwrap();
+        for (site, id) in [
+            (SsoSite::Portal, 12),
+            (SsoSite::Undergraduate, 31),
+            (SsoSite::Sports, 89),
+        ] {
+            ctx.route_extension::<Tokens>(AccessMode::Direct)
+                .0
+                .acquire(site, async { Ok("stub".into()) })
+                .await
+                .unwrap();
+            let token = ctx
+                .services()
+                .policy(crate::AccessPolicy::Direct)
+                .site_token(site)
+                .await
+                .unwrap();
+            let fixture = Fixture::new(false).await;
+            let bad = token.write_once(id, |c, _| c.get(registry::url(54)));
+            assert!(matches!(
+                MOCK.scope(fixture.clone(), bad).await,
+                Err(Error::Unsupported(_))
+            ));
+            let denied = token.write_once(90, |_, _| panic!("staff path cannot be built"));
+            assert!(matches!(denied.await, Err(Error::Unsupported(_))));
+            assert_eq!(fixture.counts(), [0, 0, 0]);
+            let send = || {
+                token.write_once(id, |c, _| {
+                    c.request(registry::operation(id).method.clone(), registry::url(id))
+                })
+            };
+            MOCK.scope(fixture.clone(), send()).await.unwrap();
+            assert_eq!(fixture.counts(), [1, 0, 1]);
+            let unreachable = Fixture::new(true).await;
+            assert!(matches!(
+                MOCK.scope(unreachable.clone(), send()).await,
+                Err(Error::OutcomeUnknown(_))
+            ));
+            assert_eq!(unreachable.counts(), [1, 0, 0]);
+        }
+    }
+
+    #[test]
+    fn attendance_expiry_codes_are_scoped() {
+        for code in [json!(4001), json!("4001")] {
+            let value = Ok(json!({"code":code}));
+            assert!(expired(SsoSite::Undergraduate, &value));
+            assert!(expired(SsoSite::Postgraduate, &value));
+            assert!(!expired(SsoSite::Portal, &value));
+        }
+    }
 
     #[tokio::test]
     async fn concurrent_exchange_once_and_late_expiration_is_harmless() {
@@ -270,7 +427,7 @@ mod tests {
         let read = || {
             token.read(|client, label| {
                 labels.lock().unwrap().push(label.to_owned());
-                client.get("https://bk-kq.xjtu.edu.cn/sa/test")
+                client.get(registry::url(24))
             })
         };
         for _ in 0..2 {
@@ -283,9 +440,12 @@ mod tests {
 
     #[test]
     fn authorization_denial_does_not_trigger_new_login() {
-        assert!(expired(&Ok(json!({"code":401}))));
-        assert!(expired(&Ok(json!({"error":"invalid_token"}))));
-        assert!(!expired(&Ok(json!({"code":403}))));
-        assert!(!expired(&Err(crate::Error::Transport)));
+        assert!(expired(SsoSite::Card, &Ok(json!({"code":401}))));
+        assert!(expired(
+            SsoSite::Card,
+            &Ok(json!({"error":"invalid_token"}))
+        ));
+        assert!(!expired(SsoSite::Card, &Ok(json!({"code":403}))));
+        assert!(!expired(SsoSite::Card, &Err(crate::Error::Transport)));
     }
 }
