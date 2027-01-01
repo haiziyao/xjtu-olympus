@@ -46,6 +46,20 @@ pub(crate) struct SiteToken {
     client: Requester,
 }
 impl Services {
+    /// Drop short-lived site tokens after an external H5 SSO handoff. The
+    /// platform allows only one active session; the next native read must
+    /// establish a fresh one instead of reusing the invalidated token.
+    pub fn invalidate_site_token(&self, site: SsoSite) {
+        for mode in [AccessMode::Direct, AccessMode::WebVpn] {
+            let (cache, _) = self.ctx.route_extension::<Tokens>(mode);
+            cache
+                .0
+                .lock()
+                .expect("站点令牌锁已中毒")
+                .retain(|(key, _)| *key != site);
+        }
+    }
+
     pub(crate) async fn site_token(&self, site: SsoSite) -> Result<SiteToken> {
         let mut choice = self.policy.start(&self.ctx, &site.entry_url()).await;
         let first = self.token_on(site, &mut choice).await;
@@ -343,6 +357,47 @@ mod tests {
             .await
             .unwrap();
         assert!(!Arc::ptr_eq(&fresh, &other));
+    }
+
+    #[tokio::test]
+    async fn invalidate_site_token_drops_only_requested_site_on_both_routes() {
+        let ctx = AccountContext::builder(Account::new("synthetic", "unused".into()).unwrap())
+            .visitor_id("test")
+            .build()
+            .unwrap();
+        for mode in [AccessMode::Direct, AccessMode::WebVpn] {
+            for site in [SsoSite::Card, SsoSite::Sports] {
+                ctx.route_extension::<Tokens>(mode)
+                    .0
+                    .acquire(site, async { Ok("synthetic".into()) })
+                    .await
+                    .unwrap();
+            }
+        }
+        ctx.services().invalidate_site_token(SsoSite::Sports);
+        for mode in [AccessMode::Direct, AccessMode::WebVpn] {
+            let cache = ctx.route_extension::<Tokens>(mode).0;
+            let cached: Vec<_> = cache
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(site, _)| *site)
+                .collect();
+            assert_eq!(cached.len(), 1);
+            assert!(cached[0] == SsoSite::Card);
+        }
+        ctx.services().invalidate_site_token(SsoSite::Card);
+        for mode in [AccessMode::Direct, AccessMode::WebVpn] {
+            assert!(
+                ctx.route_extension::<Tokens>(mode)
+                    .0
+                    .0
+                    .lock()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 
     #[tokio::test]
