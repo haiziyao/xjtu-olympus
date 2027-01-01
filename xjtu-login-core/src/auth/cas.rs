@@ -446,17 +446,13 @@ pub(crate) async fn follow(
             return Err(Unexpected("禁止重放认证表单"));
         }
         let mut next = decode(&location(&response)?)?;
-        if site == Some(SsoSite::Hello)
-            && origin_is(&next, "http://hello.xjtu.edu.cn")
-            && next.path() == "/yingxin/login/xjtu/oauth/pc"
+        if matches!(site, Some(SsoSite::Hello | SsoSite::JwApp))
+            && origin_is(&next, "http://org.xjtu.edu.cn")
         {
             next.set_scheme("https")
                 .map_err(|_| Error::UnsupportedRoute)?;
         }
-        if site == Some(SsoSite::JwApp)
-            && (origin_is(&next, "http://jwapp.xjtu.edu.cn")
-                || origin_is(&next, "http://org.xjtu.edu.cn"))
-        {
+        if site == Some(SsoSite::JwApp) && origin_is(&next, "http://jwapp.xjtu.edu.cn") {
             next.set_scheme("https")
                 .map_err(|_| Error::UnsupportedRoute)?;
         }

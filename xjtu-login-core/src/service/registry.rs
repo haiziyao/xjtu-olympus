@@ -182,7 +182,7 @@ static OPERATIONS: [Operation; 114] = [
     op!(  1, GET,  Direct,   Portal,        Read,  "https://authx-service.xjtu.edu.cn/personal/api/v1/personal/me/user"),
     op!(  2, GET,  Direct,   Portal,        Read,  "https://transaction.xjtu.edu.cn/ttc/api/ttc/center-list/getToDoList"),
     op!(  3, GET,  Direct,   Portal,        Read,  "https://message-service.xjtu.edu.cn/center/api/v1/instantMessage/getAppMessageList/new"),
-    op!(  4, GET,  Direct,   Hello,         Read,  "https://hello.xjtu.edu.cn/yingxin/user/afterLogin"),
+    op!(  4, GET,  WebVpn,   Hello,         Read,  "http://hello.xjtu.edu.cn/yingxin/user/afterLogin"),
     op!(  5, GET,  Direct,   Portal,        Read,  "https://transaction.xjtu.edu.cn/ttc/api/ttc/center-list/getToDoListCountNew"),
     op!(  6, GET,  Direct,   Portal,        Read,  "https://transaction.xjtu.edu.cn/ttc/api/ttc/center-list/getAppsCount"),
     op!(  7, GET,  Direct,   Portal,        Read,  "https://transaction.xjtu.edu.cn/ttc/api/ttc/center-list/getOtherCount"),

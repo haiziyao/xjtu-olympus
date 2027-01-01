@@ -61,6 +61,14 @@ impl Services {
     }
 
     pub(crate) async fn site_token(&self, site: SsoSite) -> Result<SiteToken> {
+        if site == SsoSite::Hello {
+            if self.policy == crate::AccessPolicy::Direct {
+                return Err(Error::UnsupportedRoute);
+            }
+            return self
+                .token_on(site, &mut Choice::fixed(AccessMode::WebVpn))
+                .await;
+        }
         let mut choice = self.policy.start(&self.ctx, &site.entry_url()).await;
         let first = self.token_on(site, &mut choice).await;
         if first.is_err() && choice.fallback() {
@@ -179,6 +187,14 @@ impl SiteToken {
         build: impl Fn(&Requester, &str) -> RequestBuilder,
     ) -> Result<Value> {
         self.check_generation()?;
+        if self.site == SsoSite::Hello {
+            if self.services.policy == crate::AccessPolicy::Direct {
+                return Err(Error::UnsupportedRoute);
+            }
+            return self
+                .read_on(&mut Choice::fixed(AccessMode::WebVpn), &build)
+                .await;
+        }
         // 命中令牌缓存时没有登录入口请求，首个读取才会发现换网。
         let mut choice = self
             .services

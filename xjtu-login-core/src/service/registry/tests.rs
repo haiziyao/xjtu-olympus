@@ -49,6 +49,7 @@ fn stable_ids_unique_targets_and_routes() {
                 assert_eq!(
                     op.auth,
                     match id {
+                        4 => Auth::Hello,
                         61 | 62 | 103..=105 => Auth::Library,
                         66 | 67 | 100 => Auth::Venue,
                         _ => panic!("unexpected VPN operation"),
@@ -61,7 +62,7 @@ fn stable_ids_unique_targets_and_routes() {
             }
         }
     }
-    assert_eq!(routes, [85, 20, 8, 1]);
+    assert_eq!(routes, [84, 20, 9, 1]);
 }
 
 #[test]
