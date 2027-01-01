@@ -297,11 +297,45 @@ impl<'a> IntoFuture for MyServices<'a> {
             if self.keyword.chars().count() > 128 || self.keyword.chars().any(char::is_control) {
                 return Err(Error::Input("服务关键词"));
             }
-            let services = self
-                .svc
-                .portal_data(Read::MyServices(self.keyword.trim()))
-                .await?;
-            array(services, "我的服务")
+            let kw = self.keyword.trim();
+            match self.svc.portal_data(Read::MyServices(kw)).await {
+                Ok(services) => array(services, "我的服务"),
+                Err(Error::Request(crate::Error::Http(_, status)))
+                    if status.as_u16() == 404 || status.is_server_error() =>
+                {
+                    let cats = self.svc.campus().categories().await?;
+                    let kw_lower = kw.to_lowercase();
+                    let mut flattened = Vec::new();
+                    for cat in cats {
+                        let nested = ["services", "serviceList", "children", "items", "list"]
+                            .into_iter()
+                            .find_map(|k| cat.get(k).and_then(Value::as_array));
+                        if let Some(items) = nested {
+                            for item in items {
+                                let matches_kw = kw_lower.is_empty()
+                                    || ["serviceName", "name", "title", "categoryName", "summary"]
+                                        .into_iter()
+                                        .filter_map(|k| item.get(k).and_then(Value::as_str))
+                                        .any(|s| s.to_lowercase().contains(&kw_lower));
+                                if matches_kw {
+                                    flattened.push(item.clone());
+                                }
+                            }
+                        } else {
+                            let matches_kw = kw_lower.is_empty()
+                                || ["categoryName", "name", "title", "serviceName"]
+                                    .into_iter()
+                                    .filter_map(|k| cat.get(k).and_then(Value::as_str))
+                                    .any(|s| s.to_lowercase().contains(&kw_lower));
+                            if matches_kw {
+                                flattened.push(cat);
+                            }
+                        }
+                    }
+                    Ok(flattened)
+                }
+                Err(e) => Err(e),
+            }
         })
     }
 }

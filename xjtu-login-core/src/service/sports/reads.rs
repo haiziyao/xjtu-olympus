@@ -273,9 +273,30 @@ fn homework(data: Value, course_id: &str) -> Result<Vec<SportsHomework>> {
 }
 
 impl SportsCourses<'_> {
-    /// 查询体育课成绩。平台明确返回空数组时才视为无记录，未知结构返回 Schema。
+    /// 查询体育课成绩。平台未公布成绩或旧接口未绑定课程返回服务端空态时归为无记录。
     pub async fn grades(&self) -> Result<Vec<SportsCourseGrade>> {
-        grades(self.0, read(self.0, 82, &[]).await?)
+        let student_course = self
+            .student()
+            .await
+            .ok()
+            .and_then(|s| first(&s, &["course_id", "courseId", "courseid"]));
+        let raw = if let Some(cid) = student_course.as_deref().filter(|c| *c != "0") {
+            read(self.0, 82, &[("course_id", cid)]).await
+        } else {
+            read(self.0, 82, &[]).await
+        };
+        match raw {
+            Ok(val) => match grades(self.0, val) {
+                Ok(rows) => Ok(rows),
+                Err(Error::Business { .. }) => Ok(vec![]),
+                Err(e) => Err(e),
+            },
+            Err(Error::Business { .. }) => Ok(vec![]),
+            Err(Error::Request(crate::Error::Http(_, status))) if status.is_server_error() => {
+                Ok(vec![])
+            }
+            Err(e) => Err(e),
+        }
     }
     /// 请使用体育平台提供的课程编号。学堂的课程编号不通用。
     pub async fn homework(&self, course_id: &str) -> Result<Vec<SportsHomework>> {
@@ -416,7 +437,13 @@ impl<'a> IntoFuture for SportsEventQuery<'a> {
             if self.page == 0 {
                 return Err(Error::Input("体育赛事页码"));
             }
-            event_list(read(self.svc, self.op, &[("page", &self.page.to_string())]).await?)
+            match read(self.svc, self.op, &[("page", &self.page.to_string())]).await {
+                Ok(data) => event_list(data),
+                Err(Error::Request(crate::Error::Http(_, status))) if status.as_u16() == 404 => {
+                    Ok(vec![])
+                }
+                Err(e) => Err(e),
+            }
         })
     }
 }
