@@ -6,7 +6,7 @@ license-file = "LICENSE"
 publish = false
 
 [dependencies]
-charon-transport = { path = "../transport" }
+charon-transport = { package = "xjtu-charon-transport", path = "../transport" }
 toml.workspace = true
 tempfile = "3"
 charon-core = { package = "xjtu-charon-core", path = "../core", features = ["https", "dns-server", "atlas"] }

@@ -63,7 +63,7 @@ async fn filters_group_health_protocol_and_revalidates() {
         let mut values = request
             .lines()
             .filter_map(|line| line.split_once(": "))
-            .filter(|(name, _)| name.eq_ignore_ascii_case(proto::HEADER_ATLAS_SECRET));
+            .filter(|(name, _)| name.eq_ignore_ascii_case("X-XJTU-Atlas-Secret"));
         assert_eq!(values.next().map(|(_, v)| v), Some("X-XJTU-Atlas-Secret"));
         assert!(values.next().is_none());
     }

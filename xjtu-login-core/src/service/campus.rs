@@ -22,7 +22,9 @@ fn signed_amount(amount: i64, type_name: &str) -> i64 {
     if INCOME.iter().any(|marker| normalized.contains(marker)) {
         return amount.abs();
     }
-    if EXPENSE.iter().any(|marker| normalized.contains(marker)) {
+    // A QR debit may be an unsigned magnitude. Do not treat every 支付
+    // or an unrecognized reversal as an expense.
+    if normalized == "二维码支付" || EXPENSE.iter().any(|marker| normalized.contains(marker)) {
         return -amount.abs();
     }
     amount
@@ -240,6 +242,51 @@ pub struct Transaction {
     pub merchant: Option<String>,
     pub kind: String,
 }
+impl Transaction {
+    /// An unsigned amount alone does not distinguish income from an unknown card operation.
+    pub fn is_income(&self) -> bool {
+        let normalized = self.kind.to_lowercase();
+        self.cents > 0 && INCOME.iter().any(|marker| normalized.contains(marker))
+    }
+
+    pub(super) fn from_card_row(row: &Value) -> Result<Self> {
+        let kind = required(row, "turnoverType")?;
+        Ok(Self {
+            cents: signed_amount(cents(&row["tranamt"])?, &kind),
+            time: required(row, "jndatetimeStr")?,
+            merchant: text(&row["toMerchant"]),
+            kind,
+        })
+    }
+}
+// The wallet and both totals must use one complete set of pages.
+#[derive(Default)]
+struct CardHistory {
+    items: Vec<Transaction>,
+    previous: Option<Vec<Value>>,
+    total: Option<usize>,
+}
+impl CardHistory {
+    fn append(&mut self, response: &Value) -> Result<bool> {
+        let total = required(response, "total")?
+            .parse::<usize>()
+            .map_err(|_| Error::Schema("流水总数"))?;
+        let batch = rows(response, &["records"])?;
+        if self.total.is_some_and(|n| n != total)
+            || self.previous.as_ref() == Some(&batch)
+            || batch.is_empty() && self.items.len() < total
+            || batch.len() > total.saturating_sub(self.items.len())
+        {
+            return Err(Error::Schema("流水分页"));
+        }
+        for row in &batch {
+            self.items.push(Transaction::from_card_row(row)?);
+        }
+        self.total = Some(total);
+        self.previous = Some(batch);
+        Ok(self.items.len() == total)
+    }
+}
 fn cents(v: &Value) -> Result<i64> {
     text(v)
         .and_then(|s| s.parse().ok())
@@ -278,8 +325,7 @@ impl Card<'_> {
         t: &SiteToken,
         range: DateRange,
     ) -> Result<Vec<Transaction>> {
-        let mut out = vec![];
-        let mut last = None;
+        let mut history = CardHistory::default();
         for p in 1..=100 {
             let url = format!(
                 "{}?timeFrom={}&timeTo={}&current={p}&size=30&synAccessSource=h5",
@@ -287,27 +333,9 @@ impl Card<'_> {
                 range.start,
                 range.end
             );
-            let v = self.data(&url, t).await?;
-            let total = required(&v, "total")?
-                .parse::<usize>()
-                .map_err(|_| Error::Schema("流水总数"))?;
-            let batch = rows(&v, &["records"])?;
-            if last.as_ref() == Some(&batch) || batch.is_empty() && out.len() < total {
-                break;
+            if history.append(&self.data(&url, t).await?)? {
+                return Ok(history.items);
             }
-            for row in &batch {
-                let kind = required(row, "turnoverType")?;
-                out.push(Transaction {
-                    cents: signed_amount(cents(&row["tranamt"])?, &kind),
-                    time: required(row, "jndatetimeStr")?,
-                    merchant: text(&row["toMerchant"]),
-                    kind,
-                })
-            }
-            if out.len() == total {
-                return Ok(out);
-            }
-            last = Some(batch);
         }
         Err(Error::Schema("流水分页"))
     }
@@ -408,13 +436,66 @@ fn expand(first: NaiveDate, r: DateRange, list: Vec<RawClass>) -> Result<Vec<Cla
     out.sort_by_key(|c| (c.date, c.start));
     Ok(out)
 }
+
+struct TimetablePlan {
+    calendar: Vec<(NaiveDate, NaiveDate)>,
+    requests: Vec<(NaiveDate, String)>,
+}
+
+fn timetable_plan(semesters: &Value, r: DateRange) -> Result<TimetablePlan> {
+    let mut calendar = Vec::new();
+    let mut requests = Vec::new();
+    for row in rows(semesters, &["data"])? {
+        let first = date(&required(&row, "startDate")?)?;
+        let end = date(&required(&row, "endDate")?)?;
+        if first > end {
+            // A malformed historical or future row must not block today's login.
+            if first > r.end || end < r.start {
+                continue;
+            }
+            return Err(Error::Schema("学期日期"));
+        }
+        calendar.push((first, end));
+        if first <= r.end && end >= r.start {
+            requests.push((first, required(&row, "semesterId")?));
+        }
+    }
+    if requests.is_empty() {
+        return Err(Error::Input("所选日期无课表学期"));
+    }
+    // Bounded caches need the requested and neighboring terms first. Stable
+    // sorting preserves server order for all terms intersecting the request.
+    calendar.sort_by_key(|&(first, end)| {
+        if first > r.end {
+            first - r.end
+        } else if end < r.start {
+            r.start - end
+        } else {
+            chrono::Duration::zero()
+        }
+    });
+    Ok(TimetablePlan { calendar, requests })
+}
+
 impl Timetable<'_> {
     pub async fn classes(&self, r: DateRange) -> Result<Vec<Class>> {
         Ok(self.classes_with_terms(r).await?.0)
     }
 
-    /// Return the server's calendar even when there are no classes that week.
+    /// Return only terms intersecting the query, even when that week has no classes.
     pub async fn classes_with_terms(
+        &self,
+        r: DateRange,
+    ) -> Result<(Vec<Class>, Vec<(NaiveDate, NaiveDate)>)> {
+        let (classes, mut terms) = self.classes_with_calendar(r).await?;
+        terms.retain(|&(first, end)| first <= r.end && end >= r.start);
+        Ok((classes, terms))
+    }
+
+    /// Return the published calendar (nearest terms first) alongside classes in
+    /// the query. Only intersecting semesters require a course request. Dates
+    /// outside all semesters return the same input error as `classes_with_terms`.
+    pub async fn classes_with_calendar(
         &self,
         r: DateRange,
     ) -> Result<(Vec<Class>, Vec<(NaiveDate, NaiveDate)>)> {
@@ -433,16 +514,9 @@ impl Timetable<'_> {
         let sem = token
             .read(|client, value| get(client, semesters, value))
             .await?;
+        let plan = timetable_plan(&sem, r)?;
         let mut out = vec![];
-        let mut terms = Vec::new();
-        for s in rows(&sem, &["data"])? {
-            let first = date(&required(&s, "startDate")?)?;
-            let end = date(&required(&s, "endDate")?)?;
-            if first > r.end || end < r.start {
-                continue;
-            }
-            terms.push((first, end));
-            let id = required(&s, "semesterId")?;
+        for (first, id) in plan.requests {
             let mut weekly = token
                 .read(|client, value| {
                     get(client, semesters + 1, value).query(&[("semesterId", &id)])
@@ -452,10 +526,7 @@ impl Timetable<'_> {
                 .map_err(|_| Error::Schema("课表"))?;
             out.extend(expand(first, r, list)?);
         }
-        if terms.is_empty() {
-            return Err(Error::Input("所选日期无课表学期"));
-        }
-        Ok((out, terms))
+        Ok((out, plan.calendar))
     }
 }
 
@@ -518,6 +589,52 @@ fn token_from_bytes(bytes: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_includes_next_term_without_requesting_its_courses() {
+        let semesters = json!({"data":[
+            {"startDate":"2024-09-02","endDate":"2025-01-12"},
+            {"startDate":"2027-02-24","endDate":"2027-06-30"},
+            {"startDate":"2026-09-02","endDate":"2027-01-10","semesterId":"fall"}
+        ]});
+        let day = date("2027-01-10").unwrap();
+        let plan = timetable_plan(&semesters, DateRange::new(day, day).unwrap()).unwrap();
+        let start = date("2026-09-02").unwrap();
+        assert_eq!(plan.requests, [(start, String::from("fall"))]);
+        assert_eq!(plan.calendar.len(), 3);
+        assert_eq!(plan.calendar[0], (start, day));
+        assert_eq!(
+            plan.calendar[1],
+            (date("2027-02-24").unwrap(), date("2027-06-30").unwrap())
+        );
+        let holiday = date("2027-02-23").unwrap();
+        assert!(matches!(
+            timetable_plan(&semesters, DateRange::new(holiday, holiday).unwrap()),
+            Err(Error::Input("所选日期无课表学期"))
+        ));
+    }
+
+    #[test]
+    fn calendar_preserves_both_intersecting_terms_and_rejects_reversed_dates() {
+        let mut semesters = json!({"data":[
+            {"startDate":"2026-07-01","endDate":"2026-07-26","semesterId":"summer"},
+            {"startDate":"2026-03-02","endDate":"2026-06-30","semesterId":"spring"}
+        ]});
+        let range =
+            DateRange::new(date("2026-06-30").unwrap(), date("2026-07-01").unwrap()).unwrap();
+        let plan = timetable_plan(&semesters, range).unwrap();
+        assert_eq!(plan.requests.len(), 2);
+        assert_eq!(plan.requests[0].1, "summer");
+        assert_eq!(plan.requests[1].1, "spring");
+        assert_eq!(plan.calendar[0].0, range.end);
+        assert_eq!(plan.calendar[1].1, range.start);
+        semesters["data"][0]["endDate"] = json!("2026-06-30");
+        assert!(matches!(
+            timetable_plan(&semesters, range),
+            Err(Error::Schema("学期日期"))
+        ));
+    }
+
     #[test]
     fn expand_odd_weeks_from_wednesday_with_inclusive_end() {
         let first = date("2026-09-02").unwrap();
@@ -538,8 +655,64 @@ mod tests {
         );
     }
     #[test]
+    fn wallet_pages_accept_empty_or_complete_history_but_reject_partial_totals() {
+        let page = |total: usize, cents: &[i64]| {
+            let records = cents
+                .iter()
+                .map(|n| {
+                    serde_json::json!({
+                        "turnoverType": "二维码支付", "tranamt": n,
+                        "jndatetimeStr": "2026-12-24 12:18:00"
+                    })
+                })
+                .collect::<Vec<_>>();
+            serde_json::json!({"total":total, "records":records})
+        };
+        assert!(CardHistory::default().append(&page(0, &[])).unwrap());
+        let first = || {
+            let mut h = CardHistory::default();
+            assert!(!h.append(&page(2, &[1460])).unwrap());
+            h
+        };
+        let mut complete = first();
+        assert!(complete.append(&page(2, &[-1200])).unwrap());
+        assert_eq!(complete.items.iter().map(|t| t.cents).sum::<i64>(), -2660);
+        for invalid in [
+            page(2, &[]),
+            page(2, &[1460]),
+            page(3, &[100]),
+            page(2, &[3, 4]),
+        ] {
+            assert!(matches!(
+                first().append(&invalid),
+                Err(Error::Schema("流水分页"))
+            ));
+        }
+    }
+
+    #[test]
+    fn only_known_credits_get_a_plus_sign() {
+        let income = |kind: &str, cents| {
+            Transaction {
+                cents,
+                time: String::new(),
+                merchant: None,
+                kind: kind.into(),
+            }
+            .is_income()
+        };
+        assert!(income("消费退款", 100) && income("Recharge", 10));
+        assert!(!income("未知", 100) && !income("二维码支付冲正", 100));
+        assert!(!income("消费退款", -100) && !income("补助", 0));
+    }
+
+    #[test]
     fn refund_is_not_an_expense() {
         assert_eq!(signed_amount(100, "消费退款"), 100);
+        assert_eq!(signed_amount(100, "二维码支付冲正"), 100);
+        assert_eq!(signed_amount(100, "二维码支付"), -100);
+        assert_eq!(signed_amount(-100, "二维码支付"), -100);
+        assert_eq!(signed_amount(0, "二维码支付"), 0);
         assert_eq!(signed_amount(125, "消费"), -125);
         assert_eq!(signed_amount(-125, "消费"), -125);
     }

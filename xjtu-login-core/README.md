@@ -9,7 +9,7 @@
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-ce422b?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![xjtu-login-core on crates.io](https://img.shields.io/crates/v/xjtu-login-core?label=xjtu-login-core&logo=rust)](https://crates.io/crates/xjtu-login-core)
 
-[crates.io · 0.3.0](https://crates.io/crates/xjtu-login-core/0.3.0) · [组合查询清单](#组合查询清单) · [MITNC-1.0](#许可证)
+[crates.io · 0.3.1](https://crates.io/crates/xjtu-login-core/0.3.1) · [组合查询清单](#组合查询清单) · [MITNC-1.0](#许可证)
 
 一个账号对应一个 `AccountContext`。它管理 CAS 登录、Direct 和 WebVPN 会话。应用既可以直接发送 HTTP 请求，也可以按需启用校园数据服务。两种用法共用账号和会话。
 
@@ -22,12 +22,12 @@
 
 ## 安装
 
-**0.3.0** 提供 17 个业务领域和 Extension。升级时将旧版站点调用迁移到领域方法，公开查询也可直接使用匿名入口。
+**0.3.1** 保留 0.3.0 的接口。启用 `service` 后，可以通过 `timetable().classes_with_calendar(range)` 同时读取指定日期的课程和已公布的学期日期。校园卡流水将二维码支付计入支出，`Transaction::is_income()` 只识别已知的收入类型。图书馆座位管理支持新版移动页面中的签到和取消链接。
 
 | 需要的能力 | 在项目目录执行 |
 |---|---|
-| 登录、选路、HTTP 请求 | `cargo add xjtu-login-core@0.3.0` |
-| 再加上个人资料、课表、成绩、校园卡等服务 | `cargo add xjtu-login-core@0.3.0 --features service` |
+| 登录、选路、HTTP 请求 | `cargo add xjtu-login-core@0.3.1` |
+| 再加上个人资料、课表、成绩、校园卡等服务 | `cargo add xjtu-login-core@0.3.1 --features service` |
 
 ## 读取第一个接口
 
@@ -150,7 +150,7 @@ let ctx = AccountContext::builder(account)
 
 ```toml
 [dependencies]
-xjtu-login-core = { version = "0.3.0", features = ["service"] }
+xjtu-login-core = { version = "0.3.1", features = ["service"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -298,4 +298,4 @@ let bytes = drive.used_storage().await?;
 
 ## 许可证
 
-本仓库的原创代码采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。通过 crates.io 安装时，请查看对应发行包的 [LICENSE](https://docs.rs/crate/xjtu-login-core/0.3.0/source/LICENSE)。第三方材料见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。
+本仓库的原创代码采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。通过 crates.io 安装时，请查看对应发行包的 [LICENSE](https://docs.rs/crate/xjtu-login-core/0.3.1/source/LICENSE)。第三方材料见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。

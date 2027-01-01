@@ -630,3 +630,127 @@ fn mutation_registry_allows_only_exact_library_paths() {
         assert!(mutation_url(path).is_none());
     }
 }
+
+const MOBILE: &str = r#"<div class="well"><h3><hr>西区&nbsp;001</h3>
+<div class="cta-button"><h3>待入馆</h3>
+<a onclick="eval(vpn_rewrite_js((function(){return showConfirmModal ('到馆?', 'ruguan1', 42);}).toString()));">线上签到</a>
+<a href="?cancel=1&amp;ri=42">取消预约</a></div></div>"#;
+
+#[tokio::test]
+async fn mobile_controls_support_checkin_and_cancel_with_readback() {
+    let ticket = parse_current(MOBILE).unwrap().unwrap().summary();
+    assert_eq!(ticket["actions"], json!(["cancel", "checkin"]));
+    assert_eq!(ticket["unrecognizedAction"], false);
+    for (action, param, after, result) in [
+        ("prepareCancel", "cancel", EMPTY, "cancelled"),
+        (
+            "prepareCheckin",
+            "firstruguan",
+            r#"<div class="well"><h3><hr>西区&nbsp;001</h3><div class="cta-button"><h3>已入馆</h3></div></div>"#,
+            "refreshed",
+        ),
+    ] {
+        let site = fake(&[MOBILE, MOBILE, after]);
+        let mut state = State::default();
+        state.call(&site, &json!({"action":action})).await.unwrap();
+        assert_eq!(
+            state.call(&site, &confirm()).await.unwrap()["result"],
+            result
+        );
+        assert_eq!(*site.writes.borrow(), [format!("/my/?{param}=1&ri=42")]);
+    }
+}
+
+#[test]
+fn mobile_controls_reject_ambiguous_links_and_mixed_reservations() {
+    for bad in [
+        "https://example.org/my/?cancel=1&ri=42",
+        "/seat/?cancel=1&ri=42",
+        "?cancel=1&ri=42&ri=42",
+        "?cancel=1&ri=42&midleave=1",
+        "?cancel=1&ri=invalid",
+        "javascript:showConfirmModal('确认','cancel',42);extra()",
+    ] {
+        let raw = MOBILE.replace("?cancel=1&amp;ri=42", bad);
+        let ticket = parse_current(&raw).unwrap().unwrap().summary();
+        assert_eq!(ticket["canCancel"], false);
+        assert_eq!(ticket["unrecognizedAction"], true);
+    }
+    assert!(matches!(
+        parse_current(&MOBILE.replace("ri=42", "ri=43")),
+        Err("LibraryUnknown")
+    ));
+}
+
+fn webvpn_active_card() -> String {
+    let gateway = crate::webvpn::address(
+        AccessMode::WebVpn,
+        &url::Url::parse(&format!("{BASE}/updateseat")).unwrap(),
+    )
+    .unwrap();
+    let button = |op: &str| {
+        format!(
+            r##"<a href="#" onclick="var vpn_return;eval(vpn_rewrite_js((function () {{ showConfirmModal('合成提示?', '{op}', '123'); }}).toString().slice(14, -2), 2));return vpn_return;">操作</a>"##
+        )
+    };
+    format!(
+        r#"<div class="well"><h3><hr>西区&nbsp;001</h3><a href="{}">我想换座</a><div class="cta-button"><h3>待入馆</h3>{}{}</div></div>"#,
+        gateway.path(),
+        button("cancel"),
+        button("ruguan1")
+    )
+}
+
+#[test]
+fn webvpn_return_wrapper_and_relative_change_link_are_recognized_together() {
+    let page = webvpn_active_card();
+    let read = |html: &str| parse_current(html).unwrap().unwrap().summary();
+    let ticket = read(&page);
+    assert_eq!(ticket["canChange"], true);
+    assert_eq!(ticket["unrecognizedAction"], false);
+    assert_eq!(ticket["actions"], json!(["cancel", "checkin"]));
+    for bad in [
+        page.replace("14, -2", "12, -1"),
+        page.replace("); }", "); extra(); }"),
+        page.replace("return vpn_return", "return other"),
+    ] {
+        assert_eq!(read(&bad)["actions"], json!([]));
+        assert_eq!(read(&bad)["unrecognizedAction"], true);
+    }
+}
+
+#[tokio::test]
+async fn webvpn_book_then_manage_uses_fresh_draft_and_one_write_per_step() {
+    let page = webvpn_active_card();
+    let checked = page.replace("待入馆", "已入馆").replace("ruguan1", "leave");
+    for (action, param, after, result) in [
+        (
+            "prepareCheckin",
+            "firstruguan",
+            checked.as_str(),
+            "refreshed",
+        ),
+        ("prepareCancel", "cancel", EMPTY, "cancelled"),
+    ] {
+        let site = Fake {
+            reads: RefCell::new(VecDeque::from([
+                AREAS, FREE, EMPTY, AREAS, FREE, EMPTY, &page, &page, &page, after,
+            ])),
+            writes: RefCell::default(),
+            notice: None,
+        };
+        let mut s = State::default();
+        s.call(&site, &prepare()).await.unwrap();
+        let booked = s.call(&site, &confirm()).await.unwrap();
+        assert_eq!(booked["result"], "booked");
+        assert_eq!(booked["ticket"]["actions"], json!(["cancel", "checkin"]));
+        assert_eq!(booked["ticket"]["unrecognizedAction"], false);
+        let draft = s.call(&site, &json!({"action":action})).await.unwrap();
+        assert_eq!(draft["seat"], booked["ticket"]["seat"]);
+        let submit = json!({"action":"confirm","confirmed":true,"token":draft["token"]});
+        assert_eq!(s.call(&site, &submit).await.unwrap()["result"], result);
+        assert_eq!(s.call(&site, &submit).await, Err("LibraryExpired"));
+        assert_eq!(site.writes.borrow().len(), 2);
+        assert_eq!(site.writes.borrow()[1], format!("/my/?{param}=1&ri=123"));
+    }
+}

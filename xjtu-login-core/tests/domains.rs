@@ -35,6 +35,8 @@ async fn smoke(
         .await?;
     svc.academic().semester(term).grades().await?;
     svc.timetable().classes(range).await?;
+    svc.timetable().classes_with_terms(range).await?;
+    svc.timetable().classes_with_calendar(range).await?;
     svc.agenda().today().classes().await?;
     svc.agenda().range(range).await?;
     svc.agenda().events().await?;
@@ -52,7 +54,9 @@ async fn smoke(
     svc.messages().list(1).await?;
     svc.campus().categories().await?;
     svc.finance().balance().await?;
-    svc.finance().transactions(range).await?;
+    for transaction in svc.finance().transactions(range).await? {
+        let _: bool = transaction.is_income();
+    }
     svc.finance().summary(range).spent().daily().await?;
     svc.library().areas("example").await?;
     svc.library().current().await?;

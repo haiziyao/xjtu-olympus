@@ -14,6 +14,8 @@ use reqwest::{
 };
 use serde::Deserialize;
 
+// Atlas v1 的固定识别头以头名本身作为值，协议中不携带用户凭据。
+const HEADER_ATLAS_SECRET: &str = "X-XJTU-Atlas-Secret";
 const LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -84,7 +86,7 @@ impl AtlasClient {
         let mut request = self
             .client
             .get(self.url.clone())
-            .header(proto::HEADER_ATLAS_SECRET, proto::HEADER_ATLAS_SECRET);
+            .header(HEADER_ATLAS_SECRET, HEADER_ATLAS_SECRET);
         if let Some(tag) = etag {
             request = request.header(IF_NONE_MATCH, tag);
         }

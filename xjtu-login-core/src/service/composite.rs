@@ -569,6 +569,13 @@ query!(
     transactions,
     coupons
 );
+fn total_spending(items: &[Transaction]) -> Result<i64> {
+    items
+        .iter()
+        .filter(|i| i.cents < 0)
+        .try_fold(0i64, |n, i| n.checked_sub(i.cents))
+        .ok_or(Error::Schema("消费总额"))
+}
 fn daily_spending(items: &[Transaction]) -> Result<BTreeMap<NaiveDate, i64>> {
     let mut totals = BTreeMap::new();
     for item in items.iter().filter(|i| i.cents < 0) {
@@ -623,13 +630,7 @@ impl WalletQuery<'_> {
             Part::NotRequested
         };
         let spent = if d || self.spent {
-            transactions.derive(|items| {
-                items
-                    .iter()
-                    .filter(|i| i.cents < 0)
-                    .try_fold(0i64, |n, i| n.checked_sub(i.cents))
-                    .ok_or(Error::Schema("消费总额"))
-            })
+            transactions.derive(|items| total_spending(items))
         } else {
             Part::NotRequested
         };
@@ -677,6 +678,34 @@ mod tests {
     }
 
     #[test]
+    fn qr_payments_feed_the_same_signed_ledger_and_spending_totals() {
+        let row = |day: &str, kind: &str, amount: &str| {
+            Transaction::from_card_row(&serde_json::json!({
+                "jndatetimeStr": day, "turnoverType": kind, "tranamt": amount
+            }))
+            .unwrap()
+        };
+        let today = "2026-12-24 12:18:00";
+        let items = [
+            row(today, "二维码支付", "1460"),
+            row(today, "二维码支付退款", "400"),
+            row(today, "充值", "10000"),
+            row(today, "补助", "800"),
+            row(today, "未知项目", "10"),
+            row("2026-12-23 10:00:00", "二维码支付", "-1200"),
+            row("2026-12-23 19:00:00", "浴室消费", "110"),
+        ];
+        assert_eq!(
+            items.each_ref().map(|t| t.cents),
+            [-1460, 400, 10000, 800, 10, -1200, -110]
+        );
+        let daily = daily_spending(&items).unwrap();
+        assert_eq!(daily[&date(today).unwrap()], 1460);
+        assert_eq!(total_spending(&items).unwrap(), 2770);
+        assert_eq!(daily.values().sum::<i64>(), 2770);
+    }
+
+    #[test]
     fn monthly_and_daily_spending_use_local_calendar_and_checked_cents() {
         let r = DateRange::through_month(date("2026-01-01").unwrap());
         assert_eq!(r.start, r.end);
@@ -697,6 +726,7 @@ mod tests {
             amounts,
             BTreeMap::from([(date("2026-01-02").unwrap(), 145)])
         );
+        assert!(total_spending(&[txn("2026-01-01", i64::MIN)]).is_err());
         assert!(daily_spending(&[txn("2026-01-01", i64::MIN)]).is_err());
         assert!(daily_spending(&[txn("invalid", -1)]).is_err());
     }

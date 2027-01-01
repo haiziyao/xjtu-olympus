@@ -7,7 +7,7 @@ license-file = "../core/LICENSE"
 
 [dependencies]
 charon-core = { package = "xjtu-charon-core", path = "../core", features = ["atlas"] }
-charon-transport = { path = "../transport" }
+charon-transport = { package = "xjtu-charon-transport", path = "../transport" }
 xjtu-login-core.workspace = true
 axum.workspace = true
 tokio.workspace = true

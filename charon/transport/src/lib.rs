@@ -20,6 +20,22 @@ mod html;
 
 const LIMIT: usize = 8 * 1024 * 1024;
 
+/// An in-process opt-in for the public OpenLife catalog. This only bounds
+/// direct header wait. It never grants permission to replay the POST.
+#[derive(Debug, Clone, Copy)]
+pub struct CatalogDirectTimeout(pub Duration);
+
+fn catalog_direct_timeout(req: &Request) -> Option<Duration> {
+    let limit = req.extensions().get::<CatalogDirectTimeout>()?.0;
+    (req.method() == Method::POST
+        && req.uri() == "/api/index"
+        && req
+            .headers()
+            .get(header::HOST)
+            .is_some_and(|host| host == "openlife.hub.xjtu.cn"))
+    .then_some(limit)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ForwardError {
     route_failure: bool,
@@ -110,9 +126,13 @@ async fn dispatch<F: Future<Output = Result<Response, ForwardError>>>(
     if !choice.direct {
         return attempt(false, req).await;
     }
-    // 只限制冷端点首次无正文读取等响应头的时间，不缩短写入、响应流或网关认证的预算。
+    // Let a slow catalog attempt reach finish(false) before the caller's
+    // outer deadline. A subsequent user action can then select WebVPN.
+    let catalog_limit = catalog_direct_timeout(&req);
     let first = attempt(true, req);
-    let result = if choice.first_read() {
+    let result = if let Some(limit) = catalog_limit {
+        timeout(limit, first).await.unwrap_or(Err(TIMEOUT))
+    } else if choice.first_read() {
         timeout(Duration::from_millis(1500), first)
             .await
             .unwrap_or(Err(TIMEOUT))
@@ -474,6 +494,72 @@ mod tests {
             https: false,
         };
         (ctx, Selector::default(), endpoint)
+    }
+
+    #[test]
+    fn catalog_budget_requires_a_typed_opt_in_and_exact_route() {
+        let host = "openlife.hub.xjtu.cn";
+        let limit = Duration::from_secs(3);
+        for (method, path, target, tagged, expected) in [
+            ("POST", "/api/index", host, true, Some(limit)),
+            ("POST", "/api/index", host, false, None),
+            ("POST", "/api/index", "chat.hub.xjtu.cn", true, None),
+            ("POST", "/api/index?q=x", host, true, None),
+            ("POST", "/api/posts", host, true, None),
+            ("POST", "/api/reactions", host, true, None),
+            ("GET", "/api/index", host, true, None),
+        ] {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, target)
+                .header("x-catalog-direct-timeout", "3")
+                .body(Body::from("{}"))
+                .unwrap();
+            if tagged {
+                request.extensions_mut().insert(CatalogDirectTimeout(limit));
+            }
+            assert_eq!(catalog_direct_timeout(&request), expected);
+            assert!(retry_request(&request).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_catalog_cools_direct_without_replay_or_shortening_gateway_wait() {
+        let (ctx, selector, endpoint) = fixture();
+        let catalog = || {
+            Request::post("/api/index")
+                .header(header::HOST, "openlife.hub.xjtu.cn")
+                .extension(CatalogDirectTimeout(Duration::from_millis(20)))
+                .body(Body::from("{}"))
+                .unwrap()
+        };
+        let mut attempts = Vec::new();
+        let mut send = |direct: bool, _: Request| {
+            attempts.push(direct);
+            async move {
+                if direct {
+                    std::future::pending::<()>().await;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Ok(Response::new(Body::empty()))
+            }
+        };
+        let first = timeout(
+            Duration::from_secs(1),
+            dispatch(&ctx, &selector, endpoint, catalog(), &mut send),
+        )
+        .await
+        .expect("direct attempt must finish before the caller times out");
+        assert_eq!(first.unwrap_err(), TIMEOUT);
+        timeout(
+            Duration::from_secs(1),
+            dispatch(&ctx, &selector, endpoint, catalog(), &mut send),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(attempts, [true, false]);
     }
 
     #[tokio::test]

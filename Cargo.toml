@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.dependencies]
-xjtu-login-core = "0.2.0"
+xjtu-login-core = { version = "0.3.1", path = "xjtu-login-core" }
 proto = { path = "proto" }
 
 # 公共基础

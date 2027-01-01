@@ -1,12 +1,18 @@
 [package]
-name = "charon-transport"
+name = "xjtu-charon-transport"
 version = "0.1.0"
 edition = "2024"
-publish = false
-license-file = "../core/LICENSE"
+description = "Route campus HTTP requests through direct connections or WebVPN using XJTU account sessions"
+license-file = "LICENSE"
+repository = "https://github.com/haiziyao/xjtu-olympus"
+readme = "README.md"
+include = ["LICENSE", "src/**", "Cargo.toml", "README.md"]
+
+[lib]
+name = "charon_transport"
 
 [dependencies]
-charon-core = { package = "xjtu-charon-core", path = "../core", features = ["atlas"] }
+charon-core = { package = "xjtu-charon-core", path = "../core", version = "0.1.0", features = ["atlas"] }
 xjtu-login-core.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
 axum.workspace = true
