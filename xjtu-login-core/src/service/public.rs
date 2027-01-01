@@ -134,22 +134,118 @@ pub struct Notice {
     pub channel: Channel,
     pub title: String,
     pub url: String,
+    pub date: Option<String>,
+    pub category: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoticePage {
+    pub items: Vec<Notice>,
+    pub next_page: Option<u32>,
 }
 
 impl Notices {
-    fn request(&self, channel: Channel) -> Result<RequestBuilder> {
-        get(channel.operation()?)
+    fn page_request(
+        &self,
+        channel: Channel,
+        page: Option<u32>,
+    ) -> Result<(String, RequestBuilder)> {
+        let base = registry::anonymous_url(channel.operation()?)?;
+        let target = match page {
+            None => base.to_owned(),
+            Some(n) if (1..=5000).contains(&n) => {
+                let stem = base.strip_suffix(".htm").ok_or(Error::Input("频道分页"))?;
+                format!("{stem}/{n}.htm")
+            }
+            Some(_) => return Err(Error::Input("公告页码")),
+        };
+        Ok((target.clone(), client()?.get(target)))
     }
     /// 返回公告列表中的同源文章，不自动打开详情页。
     pub async fn latest(&self, channel: Channel) -> Result<Vec<Notice>> {
-        let content = read(self.request(channel)?).await?;
-        parse_notices(channel, &String::from_utf8_lossy(&content))
+        Ok(self.page(channel, None).await?.items)
+    }
+    /// 按博达站群页码读取历史公告页；首页传 `None`，后续页传上一页返回的 `next_page`。
+    pub async fn page(&self, channel: Channel, page: Option<u32>) -> Result<NoticePage> {
+        let (page_url, req) = self.page_request(channel, page)?;
+        let content = read(req).await?;
+        parse_notice_page(channel, &page_url, &String::from_utf8_lossy(&content))
     }
 }
 
-fn parse_notices(channel: Channel, html: &str) -> Result<Vec<Notice>> {
-    let base = url::Url::parse(registry::anonymous_url(channel.operation()?)?)
-        .map_err(|_| Error::Input("频道"))?;
+fn strip_notice_category(raw: &str) -> (Option<String>, String) {
+    let trimmed = raw.trim();
+    for (open, close) in [('[', ']'), ('【', '】')] {
+        if let Some(rest) = trimmed.strip_prefix(open)
+            && let Some(end) = rest.find(close)
+        {
+            let cat = rest[..end].trim();
+            let remain = rest[end + close.len_utf8()..].trim();
+            if !cat.is_empty() && !remain.is_empty() {
+                return (Some(cat.to_owned()), remain.to_owned());
+            }
+        }
+    }
+    (None, trimmed.to_owned())
+}
+
+fn extract_notice_date(text: &str) -> Option<String> {
+    static DATE_RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = DATE_RE.get_or_init(|| {
+        regex::Regex::new(r"(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})").expect("notice date regex")
+    });
+    let caps = re.captures(text)?;
+    let y: u32 = caps.get(1)?.as_str().parse().ok()?;
+    let m: u32 = caps.get(2)?.as_str().parse().ok()?;
+    let d: u32 = caps.get(3)?.as_str().parse().ok()?;
+    if (2000..=2100).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+        Some(format!("{y:04}-{m:02}-{d:02}"))
+    } else {
+        None
+    }
+}
+
+fn extract_next_page(doc: &Html, page_url: &url::Url, channel_url: &str) -> Option<u32> {
+    let stem = channel_url.rsplit('/').next()?.strip_suffix(".htm")?;
+    let sel = Selector::parse("a[href]").ok()?;
+    for a in doc.select(&sel) {
+        let cls = a.value().attr("class").unwrap_or_default();
+        let label = a.text().collect::<String>();
+        let is_next = cls
+            .split_whitespace()
+            .any(|c| c.eq_ignore_ascii_case("Next"))
+            || label.contains("下页")
+            || label.contains("下一页");
+        if !is_next {
+            continue;
+        }
+        let Some(href) = a.value().attr("href") else {
+            continue;
+        };
+        let Ok(resolved) = page_url.join(href) else {
+            continue;
+        };
+        if resolved.origin() != page_url.origin() {
+            continue;
+        }
+        let path = resolved.path();
+        let marker = format!("/{stem}/");
+        if let Some(pos) = path.rfind(&marker) {
+            let tail = &path[pos + marker.len()..];
+            if let Some(num_str) = tail.strip_suffix(".htm")
+                && let Ok(n) = num_str.parse::<u32>()
+                && (1..=5000).contains(&n)
+            {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+fn parse_notice_page(channel: Channel, current_url: &str, html: &str) -> Result<NoticePage> {
+    let channel_base = registry::anonymous_url(channel.operation()?)?;
+    let base = url::Url::parse(current_url).map_err(|_| Error::Input("频道"))?;
     let doc = Html::parse_document(html);
     let sel = Selector::parse("a[href*='info/']").map_err(|_| Error::Schema("公告链接"))?;
     let mut seen = std::collections::HashSet::new();
@@ -166,24 +262,51 @@ fn parse_notices(channel: Channel, html: &str) -> Result<Vec<Notice>> {
             continue;
         }
         link.set_fragment(None);
-        let title = a
+        let raw_text = a
+            .text()
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let (text_cat, stripped_text) = strip_notice_category(&raw_text);
+        let attr_title = a
             .attr("title")
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| a.text().collect::<String>().trim().into());
+            .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|t| !t.is_empty());
+        let (attr_cat, clean_attr) = attr_title
+            .as_deref()
+            .map(strip_notice_category)
+            .unwrap_or((None, String::new()));
+        let category = text_cat.or(attr_cat);
+        let title = if !clean_attr.is_empty() {
+            clean_attr
+        } else {
+            stripped_text
+        };
+        let date = a
+            .ancestors()
+            .filter_map(scraper::ElementRef::wrap)
+            .find(|el| matches!(el.value().name(), "li" | "tr" | "dd" | "article" | "div"))
+            .and_then(|el| extract_notice_date(&el.text().collect::<String>()))
+            .or_else(|| extract_notice_date(&raw_text));
         if !title.is_empty() && seen.insert(link.clone()) {
             out.push(Notice {
                 channel,
                 title,
                 url: link.into(),
+                date,
+                category,
             })
         }
     }
     if out.is_empty() {
         return Err(Error::Schema("公告列表"));
     }
-    Ok(out)
+    let next_page = extract_next_page(&doc, &base, channel_base);
+    Ok(NoticePage {
+        items: out,
+        next_page,
+    })
 }
 
 impl Bus<'_> {
@@ -301,6 +424,15 @@ fn parse_rules(html: &str) -> Result<String> {
         "计次",
         "合格",
     ];
+    if text.contains("{{") && text.contains("}}") {
+        return Ok([
+            "学校平台暂未返回可读的规则正文；以下为公开规则摘要，具体以体育中心本学期通知及乐跑平台为准。",
+            "本科生体育课平时锻炼出勤分 A、B 两类，各 10 分；公开细则为两类各需 20 次满分（A20+B20），A 类超出可抵 B 类，B 类不可抵 A 类。",
+            "步道乐跑单次有效一般要求：男生≥2 km、配速 2′30″–7′30″/km；女生≥2 km、配速 3′30″–10′/km。",
+            "每天最多 1 次、每周最多 4 次计入体育成绩，超出部分仅记录；研究生体育研修为积分制，不适用上述次数规则。",
+        ]
+        .join("\n"));
+    }
     if text.chars().filter(|c| !c.is_whitespace()).count() < 30
         || terms.iter().filter(|t| text.contains(**t)).count() < 3
     {

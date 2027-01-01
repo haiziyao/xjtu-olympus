@@ -39,11 +39,18 @@ async fn entry_points_do_not_depend_on_account_preferences() {
     ] {
         let left = anonymous
             .notices()
-            .request(channel)
+            .page_request(channel, None)
             .unwrap()
+            .1
             .build()
             .unwrap();
-        let right = svc.notices().request(channel).unwrap().build().unwrap();
+        let right = svc
+            .notices()
+            .page_request(channel, None)
+            .unwrap()
+            .1
+            .build()
+            .unwrap();
         assert_eq!(left.url(), right.url());
         assert_eq!(left.headers(), right.headers());
         assert!(left.headers().is_empty());
@@ -93,19 +100,33 @@ async fn cookies_are_not_persisted_and_redirects_are_stopped() {
 
 #[test]
 fn notices_are_unique_and_same_origin() {
-    let notices = parse_notices(
+    let page = parse_notice_page(
         Channel::Dean,
+        "https://dean.xjtu.edu.cn/jxxx/jxtz2.htm",
         r#"
-        <a href="/info/1.htm" title="First">1</a>
-        <a href="/info/1.htm#fragment">duplicate</a>
-        <a href="https://foreign.invalid/info/1.htm">foreign</a>
-        <a href="https://name@dean.xjtu.edu.cn/info/2.htm">user</a>
-        <a href="/search?key=info/">false match</a>"#,
+        <ul>
+          <li><a href="/info/1.htm" title="First"><i>[培养方案]</i>First</a><span>2026-12-20</span></li>
+          <li><a href="/info/1.htm#fragment">duplicate</a></li>
+          <li><a href="https://foreign.invalid/info/1.htm">foreign</a></li>
+          <li><a href="https://name@dean.xjtu.edu.cn/info/2.htm">user</a></li>
+          <li><a href="/search?key=info/">false match</a></li>
+        </ul>
+        <a href="jxtz2/624.htm" class="Next">下页</a>"#,
     )
     .unwrap();
-    assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].title, "First");
-    assert!(parse_notices(Channel::Dean, "<form>Login</form>").is_err());
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].title, "First");
+    assert_eq!(page.items[0].category.as_deref(), Some("培养方案"));
+    assert_eq!(page.items[0].date.as_deref(), Some("2026-12-20"));
+    assert_eq!(page.next_page, Some(624));
+    assert!(
+        parse_notice_page(
+            Channel::Dean,
+            "https://dean.xjtu.edu.cn/jxxx/jxtz2.htm",
+            "<form>Login</form>"
+        )
+        .is_err()
+    );
 }
 
 #[test]
