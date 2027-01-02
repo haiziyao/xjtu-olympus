@@ -167,7 +167,7 @@ impl Messages<'_> {
     }
 }
 
-impl Campus<'_> {
+impl<'a> Campus<'a> {
     /// 获取办事服务分类。分类可见不意味着有权访问其中的每个服务。
     pub async fn categories(&self) -> Result<Vec<Value>> {
         array(self.0.portal_data(Read::Categories).await?, "服务分类")
@@ -263,12 +263,381 @@ pub struct MyServices<'a> {
     keyword: String,
 }
 
+/// 校内官方服务门户入口（如宿舍用电缴费、网费缴纳）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ServicePortal {
+    pub name: String,
+    pub category: Option<String>,
+    pub direct_url: String,
+    pub webvpn_url: String,
+    pub intranet: bool,
+    pub host: String,
+}
+
+fn is_allowed_campus_host(host: &str) -> bool {
+    let clean = host.trim().to_ascii_lowercase();
+    if clean == "xjtu.edu.cn" || clean.ends_with(".xjtu.edu.cn") {
+        return true;
+    }
+    if clean.starts_with("202.117.") || clean.starts_with("10.") {
+        return true;
+    }
+    if let Some(rest) = clean.strip_prefix("172.")
+        && let Some((second, _)) = rest.split_once('.')
+        && let Ok(n) = second.parse::<u8>()
+    {
+        return (16..=31).contains(&n);
+    }
+    false
+}
+
+fn truthy_flag(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_i64() == Some(1),
+        Value::String(s) => matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "y"),
+        _ => false,
+    }
+}
+
+fn portal_priority(name: &str) -> u8 {
+    if name.contains("兴庆") && name.contains("用电") {
+        0
+    } else if name.contains("创新港") && name.contains("用电") {
+        1
+    } else if name.contains("用电") || name.contains("电费") {
+        2
+    } else if name.contains("水电") {
+        3
+    } else {
+        4
+    }
+}
+
+fn extract_portal_url(map: &serde_json::Map<String, Value>) -> Option<String> {
+    if let Some(u) = [
+        "mobileUrl",
+        "h5Url",
+        "appUrl",
+        "serviceUrl",
+        "service_url",
+        "url",
+        "pcUrl",
+        "linkUrl",
+        "jumpUrl",
+        "targetUrl",
+    ]
+    .iter()
+    .find_map(|k| {
+        map.get(*k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+    }) {
+        return Some(u.to_owned());
+    }
+    if let Some(mobile) = map.get("mobileTerminal").and_then(Value::as_object)
+        && let Some(u) = mobile
+            .get("serviceUrl")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+    {
+        return Some(u.to_owned());
+    }
+    if let Some(terminals) = map.get("serviceTerminals").and_then(Value::as_array) {
+        let mut fallback = None;
+        for term in terminals {
+            let Some(tm) = term.as_object() else { continue };
+            let Some(u) = tm
+                .get("serviceUrl")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+            else {
+                continue;
+            };
+            let is_mobile = matches!(
+                tm.get("terminalType"),
+                Some(Value::String(s)) if s == "2"
+            ) || tm.get("terminalType").and_then(Value::as_i64) == Some(2);
+            if is_mobile {
+                return Some(u.to_owned());
+            }
+            if fallback.is_none() {
+                fallback = Some(u.to_owned());
+            }
+        }
+        if fallback.is_some() {
+            return fallback;
+        }
+    }
+    None
+}
+
+fn push_service_portal(
+    name: &str,
+    url_raw: &str,
+    cat: Option<&str>,
+    map: &serde_json::Map<String, Value>,
+    out: &mut Vec<ServicePortal>,
+) {
+    let Ok(parsed) = url::Url::parse(url_raw) else { return };
+    let Some(host) = parsed.host_str().map(str::to_owned) else { return };
+    if !is_allowed_campus_host(&host) {
+        return;
+    }
+    let is_ip = host.parse::<std::net::IpAddr>().is_ok();
+    let intranet = [
+        "useVpn",
+        "needLocalNetWork",
+        "isIntranet",
+        "inCampus",
+        "isInner",
+        "needVpn",
+        "schoolInner",
+        "isLan",
+    ]
+    .iter()
+    .any(|k| map.get(*k).is_some_and(truthy_flag))
+        || name.contains("宿舍用电")
+        || is_ip
+        || parsed.scheme() == "http";
+    let webvpn_url = crate::webvpn::address(crate::AccessMode::WebVpn, &parsed)
+        .map(|w| w.to_string())
+        .unwrap_or_else(|_| parsed.to_string());
+    let direct_url = parsed.to_string();
+    if !out.iter().any(|p| p.name == name && p.direct_url == direct_url) {
+        out.push(ServicePortal {
+            name: name.to_owned(),
+            category: cat.map(str::to_owned),
+            direct_url,
+            webvpn_url,
+            intranet,
+            host,
+        });
+    }
+}
+
+/// 发现结果与无敏感信息的简要诊断信息。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ElectricityDiscovery {
+    pub portals: Vec<ServicePortal>,
+    pub debug: String,
+}
+
+fn collect_electricity_portals(
+    val: &Value,
+    parent_category: Option<&str>,
+    out: &mut Vec<ServicePortal>,
+    pending_ids: &mut Vec<(String, String, Option<String>)>,
+    notes: &mut Vec<String>,
+) {
+    match val {
+        Value::Array(items) => {
+            for item in items {
+                collect_electricity_portals(item, parent_category, out, pending_ids, notes);
+            }
+        }
+        Value::Object(map) => {
+            let own_cat = ["categoryName", "typeName", "groupName"]
+                .iter()
+                .find_map(|k| map.get(*k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()));
+            let cat = own_cat.or(parent_category);
+
+            let name = ["serviceName", "service_name", "name", "title", "appName"]
+                .iter()
+                .find_map(|k| map.get(*k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()));
+            let matched = name.is_some_and(|n| {
+                ["用电", "电费", "缴网费", "网络信息服务缴费", "水电", "缴费", "宿舍"]
+                    .iter()
+                    .any(|kw| n.contains(kw))
+            });
+
+            if let Some(n) = name && matched {
+                if let Some(u) = extract_portal_url(map) {
+                    let before = out.len();
+                    push_service_portal(n, &u, cat, map, out);
+                    if out.len() == before && notes.len() < 8 {
+                        let host = url::Url::parse(&u).ok().and_then(|p| p.host_str().map(str::to_owned)).unwrap_or_default();
+                        notes.push(format!("skip:{n}@{host}"));
+                    }
+                } else if let Some(id) = map.get("id").or_else(|| map.get("serviceId")).and_then(|v| match v {
+                    Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+                    Value::Number(num) => Some(num.to_string()),
+                    _ => None,
+                }) && !pending_ids.iter().any(|(pid, _, _)| pid == &id)
+                {
+                    pending_ids.push((id, n.to_owned(), cat.map(str::to_owned)));
+                } else if notes.len() < 4 {
+                    let keys: Vec<&str> = map.keys().take(6).map(String::as_str).collect();
+                    notes.push(format!("nourl:{n}[{}]", keys.join(",")));
+                }
+            }
+
+            for child_key in [
+                "aggregationServices",
+                "aggregationServiceList",
+                "children",
+                "childServices",
+                "childrenList",
+                "services",
+                "serviceList",
+                "items",
+                "list",
+                "appList",
+                "subServices",
+                "appInfoList",
+            ] {
+                if let Some(child) = map.get(child_key) {
+                    collect_electricity_portals(child, cat, out, pending_ids, notes);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 impl<'a> Campus<'a> {
     pub fn my_services(&self) -> MyServices<'a> {
         MyServices {
             svc: self.0,
             keyword: String::new(),
         }
+    }
+
+    /// 发现一网通办 / 移动交大中官方配置的宿舍用电缴费与网费入口（含 WebVPN 改写地址）。
+    pub async fn electricity_portals(&self) -> Result<Vec<ServicePortal>> {
+        Ok(self.electricity_portals_with_debug().await?.portals)
+    }
+
+    pub async fn electricity_portals_with_debug(&self) -> Result<ElectricityDiscovery> {
+        let token = self.0.site_token(SsoSite::Portal).await?;
+        let list_url = registry::read_url(119, Auth::Portal)?;
+        let info_url = registry::read_url(120, Auth::Portal)?;
+
+        let mut found = Vec::new();
+        let mut pending_ids = Vec::new();
+        let mut notes = Vec::new();
+        let mut diag = Vec::new();
+        let searches = [
+            ("用电", "false"),
+            ("电费", "false"),
+            ("网费", "false"),
+            ("缴费", "false"),
+            ("", "false"),
+        ];
+        for (kw, show_public) in searches {
+            let resp = token
+                .read(|client, value| {
+                    portal_post(client, list_url, value)
+                        .query(&[
+                            ("kw", kw),
+                            ("showPublic", show_public),
+                            ("serviceType", "1,2,3,4,5"),
+                        ])
+                        .json(&serde_json::json!({}))
+                })
+                .await;
+            match resp {
+                Ok(raw) => {
+                    let code = raw.get("code").map(|c| c.to_string()).unwrap_or_else(|| "?".into());
+                    match data(raw) {
+                        Ok(payload) => {
+                            let before = found.len() + pending_ids.len();
+                            collect_electricity_portals(&payload, None, &mut found, &mut pending_ids, &mut notes);
+                            let shape = match &payload {
+                                Value::Array(a) => format!("arr({})", a.len()),
+                                Value::Object(m) => format!("obj({})", m.keys().take(4).cloned().collect::<Vec<_>>().join(",")),
+                                _ => "other".into(),
+                            };
+                            diag.push(format!("kw={kw}:{shape}:+{}", (found.len() + pending_ids.len()).saturating_sub(before)));
+                            if !found.is_empty() && kw.is_empty() {
+                                break;
+                            }
+                        }
+                        Err(e) => diag.push(format!("kw={kw}:code={code}:{e:?}")),
+                    }
+                }
+                Err(e) => diag.push(format!("kw={kw}:err={e:?}")),
+            }
+            if found.iter().any(|p| p.name.contains("兴庆")) && found.iter().any(|p| p.name.contains("创新港")) {
+                break;
+            }
+        }
+
+        // Also try querying OP-119 with APP / H5 terminal headers in case dorm electricity is mobile-only!
+        for (device, kw) in [("APP", "用电"), ("APP", "缴费"), ("H5", "用电"), ("APP", "")] {
+            let resp = token
+                .read(|client, value| {
+                    client
+                        .post(list_url)
+                        .header("X-Device-Info", device)
+                        .header("X-Terminal-Info", device)
+                        .header("X-Id-Token", value)
+                        .query(&[
+                            ("kw", kw),
+                            ("showPublic", "false"),
+                            ("serviceType", "1,2,3,4,5"),
+                        ])
+                        .json(&serde_json::json!({}))
+                })
+                .await;
+            if let Ok(raw) = resp && let Ok(payload) = data(raw) {
+                let before = found.len();
+                collect_electricity_portals(&payload, None, &mut found, &mut pending_ids, &mut notes);
+                if found.len() > before || kw == "用电" {
+                    let cnt = match &payload {
+                        Value::Array(a) => a.len(),
+                        _ => 0,
+                    };
+                    diag.push(format!("{device}:{kw}:arr({cnt}):+{}", found.len().saturating_sub(before)));
+                }
+            }
+            if found.iter().any(|p| p.name.contains("兴庆")) && found.iter().any(|p| p.name.contains("创新港")) {
+                break;
+            }
+        }
+
+        // Follow up any matched electricity item that lacks an inline URL via getServiceInfo.
+        for (id, fallback_name, cat) in pending_ids.into_iter().take(16) {
+            let resp = token
+                .read(|client, value| {
+                    portal_get(client, info_url, value).query(&[("id", id.as_str())])
+                })
+                .await;
+            match resp {
+                Ok(raw) => match data(raw) {
+                    Ok(detail) => {
+                        if let Some(map) = detail.as_object() {
+                            collect_electricity_portals(&detail, cat.as_deref(), &mut found, &mut Vec::new(), &mut notes);
+                            if let Some(u) = extract_portal_url(map) {
+                                let name = ["serviceName", "service_name", "name"]
+                                    .iter()
+                                    .find_map(|k| map.get(*k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+                                    .unwrap_or(&fallback_name);
+                                push_service_portal(name, &u, cat.as_deref(), map, &mut found);
+                            } else if notes.len() < 8 {
+                                let keys: Vec<&str> = map.keys().take(10).map(String::as_str).collect();
+                                notes.push(format!("info-nourl:{fallback_name}[{}]", keys.join(",")));
+                            }
+                        }
+                    }
+                    Err(e) => notes.push(format!("info-data-err:{fallback_name}:{e:?}")),
+                },
+                Err(e) => notes.push(format!("info-err:{fallback_name}:{e:?}")),
+            }
+        }
+
+        if !notes.is_empty() {
+            diag.extend(notes);
+        }
+
+        found.sort_by_key(|p| portal_priority(&p.name));
+        Ok(ElectricityDiscovery {
+            portals: found,
+            debug: diag.join(" | "),
+        })
     }
 
     /// 本人待使用的场馆和会议室预约，默认第 1 页。
@@ -435,9 +804,17 @@ impl ReservationPage {
 fn portal_get(client: &crate::Requester, url: &'static str, value: &str) -> crate::RequestBuilder {
     client
         .get(url)
-        .header("x-device-info", "PC")
-        .header("x-terminal-info", "PC")
-        .header("x-id-token", value)
+        .header("X-Device-Info", "PC")
+        .header("X-Terminal-Info", "PC")
+        .header("X-Id-Token", value)
+}
+
+fn portal_post(client: &crate::Requester, url: &'static str, value: &str) -> crate::RequestBuilder {
+    client
+        .post(url)
+        .header("X-Device-Info", "PC")
+        .header("X-Terminal-Info", "PC")
+        .header("X-Id-Token", value)
 }
 
 // 仅允许固定门户操作。打开消息虽为 GET，也不能进入此处的只读重试流程。

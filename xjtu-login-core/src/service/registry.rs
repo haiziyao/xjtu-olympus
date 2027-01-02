@@ -100,7 +100,7 @@ impl Operation {
     pub(super) fn allows_refresh(&self) -> bool {
         self.enabled(self.auth)
             && self.effect == Effect::Read
-            && matches!(self.id, 1..=11 | 13..=30 | 34..=40 | 44..=53 | 61..=62 | 68..=77 | 80 | 82..=87 | 91..=93 | 96..=98 | 102 | 107)
+            && matches!(self.id, 1..=11 | 13..=30 | 34..=40 | 44..=53 | 61..=62 | 68..=77 | 80 | 82..=87 | 91..=93 | 96..=98 | 102 | 107 | 115..=120)
     }
 }
 
@@ -177,7 +177,7 @@ macro_rules! op {
 }
 
 #[rustfmt::skip]
-static OPERATIONS: [Operation; 114] = [
+static OPERATIONS: [Operation; 120] = [
     // 个人资料、校园办事与消息
     op!(  1, GET,  Direct,   Portal,        Read,  "https://authx-service.xjtu.edu.cn/personal/api/v1/personal/me/user"),
     op!(  2, GET,  Direct,   Portal,        Read,  "https://transaction.xjtu.edu.cn/ttc/api/ttc/center-list/getToDoList"),
@@ -305,6 +305,15 @@ static OPERATIONS: [Operation; 114] = [
     op!(112, GET,  Direct,   Anonymous,     Read,  "https://dean.xjtu.edu.cn/jxxx/jxtz2/ksap.htm"),
     op!(113, GET,  Direct,   Anonymous,     Read,  "https://dean.xjtu.edu.cn/jxxx/jxtz2/kcap.htm"),
     op!(114, GET,  Direct,   Anonymous,     Read,  "https://dean.xjtu.edu.cn/jxxx/jxtz2/jsdc.htm"),
+    // 宿舍电费查询（一卡通缴费平台）
+    op!(115, GET,  Direct,   Card,          Read,  "https://ncard.xjtu.edu.cn/charge/feeitem/showFeeitem"),
+    op!(116, POST, Direct,   Card,          Read,  "https://ncard.xjtu.edu.cn/charge/feeitem/getThirdData"),
+    // 体育课信息与成绩（tyxylp v3 加密接口）
+    op!(117, POST, Direct,   Sports,        Read,  "https://tyxylp.xjtu.edu.cn/v3/api.php/WpCourse/myCourse"),
+    op!(118, POST, Direct,   Sports,        Read,  "https://tyxylp.xjtu.edu.cn/v3/api.php/WpCourse/getStudentGymScore"),
+    // 一网通办服务目录（用电缴费、网费等官方直链发现）
+    op!(119, POST, Direct,   Portal,        Read,  "https://ywtb.xjtu.edu.cn/portal-api/v1/service/list"),
+    op!(120, GET,  Direct,   Portal,        Read,  "https://ywtb.xjtu.edu.cn/portal-api/v1/service/getServiceInfo"),
 ];
 
 const _: () = {

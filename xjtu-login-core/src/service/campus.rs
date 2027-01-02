@@ -7,6 +7,7 @@ use url::Url;
 const TOKEN_URL: &str = "https://ncard.xjtu.edu.cn/berserker-auth/oauth/token";
 const BASIC_AUTH: &str =
     "Basic bW9iaWxlX3NlcnZpY2VfcGxhdGZvcm06bW9iaWxlX3NlcnZpY2VfcGxhdGZvcm1fc2VjcmV0";
+const CHARGE_BASIC_AUTH: &str = "Basic Y2hhcmdlOmNoYXJnZV9zZWNyZXQ=";
 
 const SSO: &str = "https://egc.xjtu.edu.cn/sso/login";
 const RECEIVE: &str = "https://egc.xjtu.edu.cn/page/cas/receiveCas.html";
@@ -342,6 +343,69 @@ impl Card<'_> {
     pub async fn transactions(&self, r: DateRange) -> Result<Vec<Transaction>> {
         self.history(&self.token().await?, r).await
     }
+    pub async fn electricity_items(&self) -> Result<Value> {
+        let token = self.token().await?;
+        let url = registry::read_url(115, registry::Auth::Card)?;
+        let mut v = token
+            .read(|client, value| {
+                client
+                    .get(url)
+                    .header("Authorization", CHARGE_BASIC_AUTH)
+                    .header("synjones-auth", format!("bearer {value}"))
+                    .header("synAccessSource", "h5")
+            })
+            .await?;
+        if let Some(code) = text(&v["code"])
+            && matches!(code.as_str(), "401" | "403")
+        {
+            return Err(Error::Authorization("校园卡"));
+        }
+        if v.get("list").is_some_and(Value::is_array) {
+            return Ok(v["list"].take());
+        }
+        if v.get("data").is_some_and(|d| d.get("list").is_some_and(Value::is_array)) {
+            return Ok(v["data"]["list"].take());
+        }
+        if v.get("data").is_some_and(Value::is_array) {
+            return Ok(v["data"].take());
+        }
+        if text(&v["code"]).as_deref() == Some("401") || text(&v["msg"]).is_some_and(|m| m.contains("令牌") || m.contains("登录")) {
+            return Err(Error::Authorization("校园卡"));
+        }
+        Err(Error::Schema("缴费项目列表"))
+    }
+    pub async fn electricity_query(&self, params: &[(String, String)]) -> Result<Value> {
+        let token = self.token().await?;
+        let url = registry::read_url(116, registry::Auth::Card)?;
+        let mut v = token
+            .read(|client, value| {
+                client
+                    .post(url)
+                    .header("Authorization", CHARGE_BASIC_AUTH)
+                    .header("synjones-auth", format!("bearer {value}"))
+                    .header("synAccessSource", "h5")
+                    .form(params)
+            })
+            .await?;
+        if let Some(code) = text(&v["code"]) {
+            if matches!(code.as_str(), "401" | "403") {
+                return Err(Error::Authorization("校园卡"));
+            }
+            if code != "200" {
+                return Err(Error::Business {
+                    operation: "宿舍电费查询",
+                    code: code.parse().unwrap_or(-1),
+                });
+            }
+        }
+        if let Some(map) = v.get_mut("map").filter(|m| !m.is_null()) {
+            return Ok(map.take());
+        }
+        if v.get("data").is_some_and(|d| !d.is_null()) {
+            return Ok(v["data"].take());
+        }
+        Err(Error::Schema("宿舍电费"))
+    }
 }
 impl Coupons<'_> {
     pub async fn available(&self) -> Result<Vec<Value>> {
@@ -382,6 +446,12 @@ impl Finance<'_> {
     }
     pub async fn transactions(&self, r: DateRange) -> Result<Vec<Transaction>> {
         self.0.site().ncard().transactions(r).await
+    }
+    pub async fn electricity_items(&self) -> Result<Value> {
+        self.0.site().ncard().electricity_items().await
+    }
+    pub async fn electricity_query(&self, params: &[(String, String)]) -> Result<Value> {
+        self.0.site().ncard().electricity_query(params).await
     }
 }
 #[derive(serde::Deserialize)]

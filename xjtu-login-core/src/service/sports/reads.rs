@@ -273,8 +273,75 @@ fn homework(data: Value, course_id: &str) -> Result<Vec<SportsHomework>> {
 }
 
 impl SportsCourses<'_> {
-    /// 查询体育课成绩。平台未公布成绩或旧接口未绑定课程返回服务端空态时归为无记录。
+    /// 查询当前学生体育课（tyxylp v3 加密接口）。
+    pub async fn my_courses(&self) -> Result<Value> {
+        super::session::read_v3(self.0, 117, &[]).await
+    }
+
+    /// 从 v3 `myCourse` 响应中提取本人体育课编号（最多 6 门）。
+    fn extract_course_ids(raw: &Value) -> Vec<String> {
+        let mut ids = Vec::new();
+        let push_obj = |ids: &mut Vec<String>, obj: &Value| {
+            if let Some(id) = first(obj, &["course_id", "courseId", "courseid", "id"])
+                .filter(|s| s != "0" && !ids.contains(s))
+                && ids.len() < 6
+            {
+                ids.push(id);
+            }
+        };
+        let root = raw.get("data").unwrap_or(raw);
+        if let Some(arr) = root.as_array() {
+            for item in arr {
+                push_obj(&mut ids, item);
+            }
+        } else if let Some(obj) = root.as_object() {
+            for key in ["list", "course_list", "courses"] {
+                if let Some(arr) = obj.get(key).and_then(Value::as_array) {
+                    for item in arr {
+                        push_obj(&mut ids, item);
+                    }
+                }
+            }
+            if let Some(detail) = obj.get("course_detail") {
+                push_obj(&mut ids, detail);
+            }
+            if ids.is_empty() {
+                push_obj(&mut ids, root);
+            }
+        }
+        ids
+    }
+
+    /// 查询体育课成绩。优先尝试 tyxylp v3 (`myCourse` + `getStudentGymScore`)，未出分或失败时回退旧接口 OP-82。
     pub async fn grades(&self) -> Result<Vec<SportsCourseGrade>> {
+        if let Ok(courses_raw) = self.my_courses().await {
+            let course_ids = Self::extract_course_ids(&courses_raw);
+            let mut collected = Vec::new();
+            for cid in course_ids {
+                if let Ok(raw) = super::session::read_v3(self.0, 118, &[("course_id", &cid)]).await {
+                    let parsed = grades(self.0, raw.clone()).or_else(|_| {
+                        // v3 endpoint sometimes returns { data: { total_score, ... }, detail: [...] }
+                        // or already-unwrapped { total_score, detail } without status field.
+                        if raw.get("status").is_none() {
+                            let mut wrapped = raw;
+                            if let Some(obj) = wrapped.as_object_mut() {
+                                obj.insert("status".into(), serde_json::json!(1));
+                            }
+                            grades(self.0, wrapped)
+                        } else {
+                            Err(Error::Schema("体育课成绩"))
+                        }
+                    });
+                    if let Ok(rows) = parsed {
+                        collected.extend(rows);
+                    }
+                }
+            }
+            if !collected.is_empty() {
+                return Ok(collected);
+            }
+        }
+
         let student_course = self
             .student()
             .await

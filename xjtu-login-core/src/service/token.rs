@@ -247,6 +247,46 @@ impl SiteToken {
         }
         Err(Error::Authorization("站点令牌"))
     }
+
+    pub(crate) async fn read_text(
+        &self,
+        build: impl Fn(&Requester, &str) -> RequestBuilder,
+    ) -> Result<String> {
+        self.check_generation()?;
+        let mut choice = self
+            .services
+            .policy
+            .start(&self.services.ctx, &self.site.entry_url())
+            .await;
+        for _ in 0..2 {
+            let flight = self.flight_on(&mut choice).await?;
+            let value = flight
+                .get()
+                .expect("令牌未初始化")
+                .as_ref()
+                .map_err(Clone::clone)?;
+            let request = build(&self.client, value);
+            let (method, url) = request.logical_target()?;
+            let op = registry::checked_read(self.site.into(), method, url)?;
+            let response = request.send_on(&mut choice).await?;
+            if response.status().as_u16() == 401 {
+                self.cache.invalidate(&flight);
+                if !op.allows_refresh() {
+                    break;
+                }
+                continue;
+            }
+            if !response.status().is_success() {
+                return Err(crate::Error::Http("查询响应", response.status()).into());
+            }
+            let text = response
+                .text()
+                .await
+                .map_err(|_| crate::Error::Transport)?;
+            return Ok(text);
+        }
+        Err(Error::Authorization("站点令牌"))
+    }
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ fn concrete(id: u8) -> Url {
 fn stable_ids_unique_targets_and_routes() {
     let mut unique = HashSet::new();
     let mut routes = [0; 4];
-    for id in 1..=114 {
+    for id in 1..=120 {
         let op = operation(id);
         assert_eq!(id, op.id);
         assert!(unique.insert((&op.method, op.url)));
@@ -62,7 +62,7 @@ fn stable_ids_unique_targets_and_routes() {
             }
         }
     }
-    assert_eq!(routes, [84, 20, 9, 1]);
+    assert_eq!(routes, [90, 20, 9, 1]);
 }
 
 #[test]
@@ -88,7 +88,7 @@ fn only_public_operations_use_the_anonymous_client() {
 
 #[test]
 fn effects_and_access_are_independent_of_http_method() {
-    let writes: Vec<_> = (1..=114)
+    let writes: Vec<_> = (1..=120)
         .filter(|id| operation(*id).effect == Effect::Write)
         .collect();
     assert_eq!(
@@ -113,7 +113,7 @@ fn effects_and_access_are_independent_of_http_method() {
 
 #[test]
 fn every_target_rejects_wrong_auth_method_and_destination() {
-    for id in 1..=114 {
+    for id in 1..=120 {
         let op = operation(id);
         let mut dest = concrete(id);
         let enabled = id != 90;
