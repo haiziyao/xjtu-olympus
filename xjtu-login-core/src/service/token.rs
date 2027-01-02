@@ -46,7 +46,29 @@ pub(crate) struct SiteToken {
     client: Requester,
 }
 impl Services {
+    /// Drop short-lived site tokens after an external H5 SSO handoff. The
+    /// platform allows only one active session; the next native read must
+    /// establish a fresh one instead of reusing the invalidated token.
+    pub fn invalidate_site_token(&self, site: SsoSite) {
+        for mode in [AccessMode::Direct, AccessMode::WebVpn] {
+            let (cache, _) = self.ctx.route_extension::<Tokens>(mode);
+            cache
+                .0
+                .lock()
+                .expect("站点令牌锁已中毒")
+                .retain(|(key, _)| *key != site);
+        }
+    }
+
     pub(crate) async fn site_token(&self, site: SsoSite) -> Result<SiteToken> {
+        if site == SsoSite::Hello {
+            if self.policy == crate::AccessPolicy::Direct {
+                return Err(Error::UnsupportedRoute);
+            }
+            return self
+                .token_on(site, &mut Choice::fixed(AccessMode::WebVpn))
+                .await;
+        }
         let mut choice = self.policy.start(&self.ctx, &site.entry_url()).await;
         let first = self.token_on(site, &mut choice).await;
         if first.is_err() && choice.fallback() {
@@ -165,6 +187,14 @@ impl SiteToken {
         build: impl Fn(&Requester, &str) -> RequestBuilder,
     ) -> Result<Value> {
         self.check_generation()?;
+        if self.site == SsoSite::Hello {
+            if self.services.policy == crate::AccessPolicy::Direct {
+                return Err(Error::UnsupportedRoute);
+            }
+            return self
+                .read_on(&mut Choice::fixed(AccessMode::WebVpn), &build)
+                .await;
+        }
         // 命中令牌缓存时没有登录入口请求，首个读取才会发现换网。
         let mut choice = self
             .services
@@ -214,6 +244,46 @@ impl SiteToken {
             if !op.allows_refresh() {
                 break;
             }
+        }
+        Err(Error::Authorization("站点令牌"))
+    }
+
+    pub(crate) async fn read_text(
+        &self,
+        build: impl Fn(&Requester, &str) -> RequestBuilder,
+    ) -> Result<String> {
+        self.check_generation()?;
+        let mut choice = self
+            .services
+            .policy
+            .start(&self.services.ctx, &self.site.entry_url())
+            .await;
+        for _ in 0..2 {
+            let flight = self.flight_on(&mut choice).await?;
+            let value = flight
+                .get()
+                .expect("令牌未初始化")
+                .as_ref()
+                .map_err(Clone::clone)?;
+            let request = build(&self.client, value);
+            let (method, url) = request.logical_target()?;
+            let op = registry::checked_read(self.site.into(), method, url)?;
+            let response = request.send_on(&mut choice).await?;
+            if response.status().as_u16() == 401 {
+                self.cache.invalidate(&flight);
+                if !op.allows_refresh() {
+                    break;
+                }
+                continue;
+            }
+            if !response.status().is_success() {
+                return Err(crate::Error::Http("查询响应", response.status()).into());
+            }
+            let text = response
+                .text()
+                .await
+                .map_err(|_| crate::Error::Transport)?;
+            return Ok(text);
         }
         Err(Error::Authorization("站点令牌"))
     }
@@ -343,6 +413,47 @@ mod tests {
             .await
             .unwrap();
         assert!(!Arc::ptr_eq(&fresh, &other));
+    }
+
+    #[tokio::test]
+    async fn invalidate_site_token_drops_only_requested_site_on_both_routes() {
+        let ctx = AccountContext::builder(Account::new("synthetic", "unused".into()).unwrap())
+            .visitor_id("test")
+            .build()
+            .unwrap();
+        for mode in [AccessMode::Direct, AccessMode::WebVpn] {
+            for site in [SsoSite::Card, SsoSite::Sports] {
+                ctx.route_extension::<Tokens>(mode)
+                    .0
+                    .acquire(site, async { Ok("synthetic".into()) })
+                    .await
+                    .unwrap();
+            }
+        }
+        ctx.services().invalidate_site_token(SsoSite::Sports);
+        for mode in [AccessMode::Direct, AccessMode::WebVpn] {
+            let cache = ctx.route_extension::<Tokens>(mode).0;
+            let cached: Vec<_> = cache
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(site, _)| *site)
+                .collect();
+            assert_eq!(cached.len(), 1);
+            assert!(cached[0] == SsoSite::Card);
+        }
+        ctx.services().invalidate_site_token(SsoSite::Card);
+        for mode in [AccessMode::Direct, AccessMode::WebVpn] {
+            assert!(
+                ctx.route_extension::<Tokens>(mode)
+                    .0
+                    .0
+                    .lock()
+                    .unwrap()
+                    .is_empty()
+            );
+        }
     }
 
     #[tokio::test]

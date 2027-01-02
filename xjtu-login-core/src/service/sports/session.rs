@@ -1,6 +1,11 @@
 //! 体测 H5 用 CAS 回调片段里的字段换取 PHP 会话。字段仅存在于同代内存缓存。
 use super::*;
 use crate::{AccessMode, AccessPolicy, RequestBuilder, Requester, SsoGrant, SsoSite};
+use aes::{
+    Aes128,
+    cipher::{BlockDecrypt, BlockEncrypt, KeyInit, generic_array::GenericArray},
+};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use md5::{Digest, Md5};
 use std::{collections::BTreeMap, time::SystemTime};
 use url::{Url, form_urlencoded};
@@ -11,6 +16,9 @@ const CHECK: &str =
     "https://tyxylp.xjtu.edu.cn/bdlp_h5_fitness_test/public/index.php/index/Index/checkLogin";
 const REFERER: &str =
     "https://tyxylp.xjtu.edu.cn/bdlp_h5_fitness_test/view/fitness/homepage/year_fitness.html";
+const V3_SIGN_SALT: &str = "rDJiNB9j7vD2";
+const V3_AES_KEY: &[u8; 16] = b"Wet2C8d34f62ndi3";
+const V3_AES_IV: &[u8; 16] = b"K6iv85jBD8jgf32D";
 const REQUIRED: [&str; 7] = [
     "uid",
     "school_id",
@@ -214,6 +222,157 @@ pub(super) async fn read(svc: &Services, id: u8, args: &[(&str, &str)]) -> Resul
     decode(&svc.ctx, id, response)
 }
 
+fn aes128_cbc_pkcs7_encrypt(plain: &[u8]) -> String {
+    let cipher = Aes128::new(GenericArray::from_slice(V3_AES_KEY));
+    let pad = 16 - (plain.len() % 16);
+    let mut buf = Vec::with_capacity(plain.len() + pad);
+    buf.extend_from_slice(plain);
+    buf.resize(plain.len() + pad, pad as u8);
+    let mut prev = *V3_AES_IV;
+    for chunk in buf.chunks_exact_mut(16) {
+        for i in 0..16 {
+            chunk[i] ^= prev[i];
+        }
+        let block = GenericArray::from_mut_slice(chunk);
+        cipher.encrypt_block(block);
+        prev.copy_from_slice(chunk);
+    }
+    BASE64.encode(buf)
+}
+
+fn aes128_cbc_pkcs7_decrypt(b64: &str) -> Result<Vec<u8>> {
+    let clean: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut buf = BASE64
+        .decode(clean.as_bytes())
+        .map_err(|_| Error::Schema("体育响应解密"))?;
+    if buf.is_empty() || buf.len() % 16 != 0 {
+        return Err(Error::Schema("体育响应长度"));
+    }
+    let cipher = Aes128::new(GenericArray::from_slice(V3_AES_KEY));
+    let mut prev = *V3_AES_IV;
+    for chunk in buf.chunks_exact_mut(16) {
+        let mut ct = [0u8; 16];
+        ct.copy_from_slice(chunk);
+        let block = GenericArray::from_mut_slice(chunk);
+        cipher.decrypt_block(block);
+        for i in 0..16 {
+            chunk[i] ^= prev[i];
+        }
+        prev = ct;
+    }
+    let pad = *buf.last().ok_or(Error::Schema("体育响应填充"))? as usize;
+    if pad == 0 || pad > 16 || pad > buf.len() {
+        return Err(Error::Schema("体育响应填充"));
+    }
+    if buf[buf.len() - pad..].iter().any(|&b| b as usize != pad) {
+        return Err(Error::Schema("体育响应填充"));
+    }
+    buf.truncate(buf.len() - pad);
+    Ok(buf)
+}
+
+fn v3_sign(fields: &BTreeMap<String, Value>) -> String {
+    let mut digest = Md5::new();
+    for (k, v) in fields {
+        digest.update(k.as_bytes());
+        match v {
+            Value::String(s) => digest.update(s.as_bytes()),
+            Value::Number(n) => digest.update(n.to_string().as_bytes()),
+            Value::Bool(b) => digest.update(if *b { "true" } else { "false" }.as_bytes()),
+            Value::Null => {}
+            other => digest.update(other.to_string().as_bytes()),
+        }
+    }
+    digest.update(V3_SIGN_SALT.as_bytes());
+    hex::encode(digest.finalize())
+}
+
+fn v3_payload(cache: &str, args: &[(&str, &str)], timestamp: u64, nonce: u32) -> Result<String> {
+    let mut map = BTreeMap::new();
+    for (k, v) in form_urlencoded::parse(cache.as_bytes()) {
+        if !v.is_empty() || k != "uid" {
+            map.insert(k.into_owned(), Value::String(v.into_owned()));
+        }
+    }
+    map.insert("timestamp".into(), json!(timestamp));
+    map.insert("version".into(), json!(1));
+    map.insert("nonce".into(), Value::String(format!("{nonce:06}")));
+    map.insert("ostype".into(), json!(5));
+    map.insert("class_id".into(), json!(0));
+    map.insert("course_id".into(), json!(0));
+    for &(k, v) in args {
+        if let Ok(n) = v.parse::<i64>() {
+            map.insert(k.into(), json!(n));
+        } else {
+            map.insert(k.into(), Value::String(v.into()));
+        }
+    }
+    let sign = v3_sign(&map);
+    map.insert("sign".into(), Value::String(sign));
+    let json_bytes = serde_json::to_vec(&map).map_err(|_| Error::Schema("体育请求编码"))?;
+    Ok(aes128_cbc_pkcs7_encrypt(&json_bytes))
+}
+
+fn decode_v3_body(raw_text: &str) -> Result<Value> {
+    let trimmed = raw_text.trim();
+    if trimmed.is_empty() {
+        return Err(Error::Schema("体育响应为空"));
+    }
+    let mut value: Value = if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        serde_json::from_str(trimmed).map_err(|_| Error::Schema("体育响应解析"))?
+    } else {
+        let plain = aes128_cbc_pkcs7_decrypt(trimmed.trim_matches('"'))?;
+        serde_json::from_slice(&plain).map_err(|_| Error::Schema("体育响应解析"))?
+    };
+    if let Some(code) = status(&value) {
+        if matches!(code, -1 | 101 | 102 | 103) {
+            return Err(Error::Authorization("体育会话"));
+        }
+        if code != 1 {
+            return Err(Error::Business {
+                operation: "体育查询",
+                code,
+            });
+        }
+        if let Some(Value::String(enc)) = value.get("data") {
+            let trimmed_enc = enc.trim();
+            if !trimmed_enc.is_empty() {
+                let decrypted = aes128_cbc_pkcs7_decrypt(trimmed_enc)?;
+                let parsed: Value =
+                    serde_json::from_slice(&decrypted).map_err(|_| Error::Schema("体育响应数据"))?;
+                value["data"] = parsed;
+            } else {
+                value["data"] = Value::Null;
+            }
+        }
+    }
+    strip_credentials(&mut value);
+    Ok(value)
+}
+
+pub(super) async fn read_v3(svc: &Services, id: u8, args: &[(&str, &str)]) -> Result<Value> {
+    if svc.policy == AccessPolicy::WebVpn {
+        return Err(Error::UnsupportedRoute);
+    }
+    let url = registry::read_url(id, registry::Auth::Sports)?;
+    let token = svc.site_token(SsoSite::Sports).await?;
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(|_| Error::Input("系统时间"))?
+        .as_secs();
+    let nonce = rand::random::<u32>() % 1_000_000;
+    let raw = token
+        .read_text(|client, cache| {
+            let mut form = Fields::new();
+            form.insert("ostype".into(), "5".into());
+            let enc = v3_payload(cache, args, now, nonce).unwrap_or_default();
+            form.insert("data".into(), enc);
+            post(client, url, APP, &form)
+        })
+        .await?;
+    decode_v3_body(&raw)
+}
+
 pub(super) async fn write(
     svc: &Services,
     id: u8,
@@ -339,5 +498,39 @@ mod tests {
         assert_eq!(qualification["info"], "说明");
         let student = decode(&ctx,84,json!({"status":"1","data":{"student_num":"expected","token":"example","nested":[{"Authorization":"test"}]}})).unwrap();
         assert_eq!(student, json!({"student_num":"expected","nested":[{}]}));
+    }
+
+    #[test]
+    fn v3_aes_roundtrip_and_signing() {
+        let sample = br#"{"course_id":123,"name":"table tennis","ok":true}"#;
+        let enc = aes128_cbc_pkcs7_encrypt(sample);
+        assert_ne!(enc, String::from_utf8_lossy(sample));
+        let dec = aes128_cbc_pkcs7_decrypt(&enc).unwrap();
+        assert_eq!(dec, sample);
+
+        let mut fields = BTreeMap::new();
+        fields.insert("a".into(), json!(1));
+        fields.insert("b".into(), json!("hi"));
+        let expected_sig = {
+            let mut d = Md5::new();
+            d.update(b"a1bhirDJiNB9j7vD2");
+            hex::encode(d.finalize())
+        };
+        assert_eq!(v3_sign(&fields), expected_sig);
+
+        let payload_b64 = v3_payload("uid=7&student_num=12345&token=abc", &[("course_id", "649")], 1000, 42).unwrap();
+        let plain = aes128_cbc_pkcs7_decrypt(&payload_b64).unwrap();
+        let parsed: Value = serde_json::from_slice(&plain).unwrap();
+        assert_eq!(parsed["course_id"], json!(649));
+        assert_eq!(parsed["nonce"], json!("000042"));
+        assert_eq!(parsed["sign"].as_str().unwrap().len(), 32);
+
+        let wrapped = json!({"status": 1, "data": enc}).to_string();
+        let decoded = decode_v3_body(&wrapped).unwrap();
+        assert_eq!(decoded["data"]["course_id"], json!(123));
+        assert!(matches!(
+            decode_v3_body(r#"{"status":102,"info":"expired"}"#),
+            Err(Error::Authorization("体育会话"))
+        ));
     }
 }

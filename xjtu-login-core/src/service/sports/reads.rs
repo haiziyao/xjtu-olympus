@@ -273,9 +273,97 @@ fn homework(data: Value, course_id: &str) -> Result<Vec<SportsHomework>> {
 }
 
 impl SportsCourses<'_> {
-    /// 查询体育课成绩。平台明确返回空数组时才视为无记录，未知结构返回 Schema。
+    /// 查询当前学生体育课（tyxylp v3 加密接口）。
+    pub async fn my_courses(&self) -> Result<Value> {
+        super::session::read_v3(self.0, 117, &[]).await
+    }
+
+    /// 从 v3 `myCourse` 响应中提取本人体育课编号（最多 6 门）。
+    fn extract_course_ids(raw: &Value) -> Vec<String> {
+        let mut ids = Vec::new();
+        let push_obj = |ids: &mut Vec<String>, obj: &Value| {
+            if let Some(id) = first(obj, &["course_id", "courseId", "courseid", "id"])
+                .filter(|s| s != "0" && !ids.contains(s))
+                && ids.len() < 6
+            {
+                ids.push(id);
+            }
+        };
+        let root = raw.get("data").unwrap_or(raw);
+        if let Some(arr) = root.as_array() {
+            for item in arr {
+                push_obj(&mut ids, item);
+            }
+        } else if let Some(obj) = root.as_object() {
+            for key in ["list", "course_list", "courses"] {
+                if let Some(arr) = obj.get(key).and_then(Value::as_array) {
+                    for item in arr {
+                        push_obj(&mut ids, item);
+                    }
+                }
+            }
+            if let Some(detail) = obj.get("course_detail") {
+                push_obj(&mut ids, detail);
+            }
+            if ids.is_empty() {
+                push_obj(&mut ids, root);
+            }
+        }
+        ids
+    }
+
+    /// 查询体育课成绩。优先尝试 tyxylp v3 (`myCourse` + `getStudentGymScore`)，未出分或失败时回退旧接口 OP-82。
     pub async fn grades(&self) -> Result<Vec<SportsCourseGrade>> {
-        grades(self.0, read(self.0, 82, &[]).await?)
+        if let Ok(courses_raw) = self.my_courses().await {
+            let course_ids = Self::extract_course_ids(&courses_raw);
+            let mut collected = Vec::new();
+            for cid in course_ids {
+                if let Ok(raw) = super::session::read_v3(self.0, 118, &[("course_id", &cid)]).await {
+                    let parsed = grades(self.0, raw.clone()).or_else(|_| {
+                        // v3 endpoint sometimes returns { data: { total_score, ... }, detail: [...] }
+                        // or already-unwrapped { total_score, detail } without status field.
+                        if raw.get("status").is_none() {
+                            let mut wrapped = raw;
+                            if let Some(obj) = wrapped.as_object_mut() {
+                                obj.insert("status".into(), serde_json::json!(1));
+                            }
+                            grades(self.0, wrapped)
+                        } else {
+                            Err(Error::Schema("体育课成绩"))
+                        }
+                    });
+                    if let Ok(rows) = parsed {
+                        collected.extend(rows);
+                    }
+                }
+            }
+            if !collected.is_empty() {
+                return Ok(collected);
+            }
+        }
+
+        let student_course = self
+            .student()
+            .await
+            .ok()
+            .and_then(|s| first(&s, &["course_id", "courseId", "courseid"]));
+        let raw = if let Some(cid) = student_course.as_deref().filter(|c| *c != "0") {
+            read(self.0, 82, &[("course_id", cid)]).await
+        } else {
+            read(self.0, 82, &[]).await
+        };
+        match raw {
+            Ok(val) => match grades(self.0, val) {
+                Ok(rows) => Ok(rows),
+                Err(Error::Business { .. }) => Ok(vec![]),
+                Err(e) => Err(e),
+            },
+            Err(Error::Business { .. }) => Ok(vec![]),
+            Err(Error::Request(crate::Error::Http(_, status))) if status.is_server_error() => {
+                Ok(vec![])
+            }
+            Err(e) => Err(e),
+        }
     }
     /// 请使用体育平台提供的课程编号。学堂的课程编号不通用。
     pub async fn homework(&self, course_id: &str) -> Result<Vec<SportsHomework>> {
@@ -416,7 +504,13 @@ impl<'a> IntoFuture for SportsEventQuery<'a> {
             if self.page == 0 {
                 return Err(Error::Input("体育赛事页码"));
             }
-            event_list(read(self.svc, self.op, &[("page", &self.page.to_string())]).await?)
+            match read(self.svc, self.op, &[("page", &self.page.to_string())]).await {
+                Ok(data) => event_list(data),
+                Err(Error::Request(crate::Error::Http(_, status))) if status.as_u16() == 404 => {
+                    Ok(vec![])
+                }
+                Err(e) => Err(e),
+            }
         })
     }
 }

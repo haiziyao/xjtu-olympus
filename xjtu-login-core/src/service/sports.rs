@@ -100,6 +100,18 @@ pub struct RunningTerm {
 pub struct RunningScore {
     pub count: String,
     pub distance: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub morning_count: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub morning_distance: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity_count: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity_distance: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_sec: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<String>,
 }
 #[derive(serde::Serialize)]
 pub struct RunningRecords {
@@ -389,6 +401,13 @@ impl Running<'_> {
         Ok(RunningScore {
             count: required(&data, "total_score_num")?,
             distance: required(&data, "total_score_distance")?,
+            morning_count: text(&data["morning_run_num"]),
+            morning_distance: text(&data["morning_run_distance"]),
+            activity_count: text(&data["activity_run_nm"])
+                .or_else(|| text(&data["activity_run_num"])),
+            activity_distance: text(&data["activity_run_distance"]),
+            duration_sec: text(&data["total_score_time"]),
+            score: text(&data["score"]),
         })
     }
     /// 仅查询本人记录，页码 1 至 200。

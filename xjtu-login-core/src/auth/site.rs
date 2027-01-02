@@ -40,12 +40,16 @@ impl SsoSite {
         }
     }
     pub(crate) fn accepts(self, url: &Url) -> bool {
+        if self == Self::Hello {
+            return origin_is(url, "http://hello.xjtu.edu.cn")
+                || origin_is(url, "https://hello.xjtu.edu.cn");
+        }
         origin_is(
             url,
             match self {
                 Self::JwApp => "https://jwapp.xjtu.edu.cn",
                 Self::Sports => "https://tyxylp.xjtu.edu.cn",
-                Self::Hello => "https://hello.xjtu.edu.cn",
+                Self::Hello => "http://hello.xjtu.edu.cn",
                 Self::Portal => "https://ywtb.xjtu.edu.cn",
                 Self::Card => "https://ncard.xjtu.edu.cn",
                 Self::Coupons => "https://egc.xjtu.edu.cn",
